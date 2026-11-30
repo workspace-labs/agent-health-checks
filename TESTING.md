@@ -143,6 +143,18 @@ The full local suite used `node --test --test-concurrency=2 --test-reporter=tap`
 
 The consecutive read-only scans of `700f284` and the correction reproduced the installed-skill totals and sole Higgsfield finding removal above. All 242 remaining findings matched by skill identity and finding fields. No finding was added.
 
+### GitHub Actions for 0.13.1
+
+All nine jobs passed on commit `2e523bf`. Each cell shows **passed / skipped** out of 986 tests. [GitHub Actions run 46408258134](https://github.com/workspace-labs/agent-health-checks/actions/runs/46408258134)
+
+| System | Node 20 | Node 22 | Node 24 |
+|---|---:|---:|---:|
+| macOS | 986 / 0 | 986 / 0 | 986 / 0 |
+| Ubuntu Linux | 985 / 1 | 985 / 1 | 985 / 1 |
+| Windows | 968 / 18 | 968 / 18 | 968 / 18 |
+
+Ubuntu and Windows skipped the same number of tests as for 0.13.0. All three Windows jobs passed the README PowerShell installation check. [Detailed skip list](#github-actions-for-0110)
+
 ## Step 8 Part 2 · Fix round 1 · 0.13.0 · 2026-11-26
 
 The baseline at `1678b71` passed 873/873 tests on Node 20.20.2. All five review rows reproduced before either rule changed. On Apple silicon macOS, the corrected suite passed **886/886** on each of Node **20.20.2, 22.23.1, 24.22.1 and 26.13.1** with `node --test --test-concurrency=2 --test-reporter=tap`. All four runs had zero failures, skips and cancellations. Each left its temporary home and scratch directory empty.
