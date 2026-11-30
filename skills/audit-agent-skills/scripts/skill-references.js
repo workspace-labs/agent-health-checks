@@ -57,10 +57,132 @@ function fencedRows(lines, frontmatterEnd) {
   });
 }
 
+function advanceColumn(column, char) {
+  return column + (char === "\t" ? 4 - column % 4 : 1);
+}
+
+function indentation(line, start, column = 0) {
+  let end = start;
+  while (line[end] === " " || line[end] === "\t") {
+    column = advanceColumn(column, line[end++]);
+  }
+  return { end, column };
+}
+
+function indentationAfterQuote(line, start, prefix, column = 0) {
+  let origin = column;
+  for (const char of prefix) {
+    origin = column + 1;
+    column = advanceColumn(column, char);
+  }
+  // A tab immediately after the marker supplies one separator column and
+  // leaves its remaining columns as indentation in the quote.
+  return { ...indentation(line, start + prefix.length, column), origin };
+}
+
+// Track list content columns and the tail of the current paragraph solely for
+// unmarked word pairs. The existing tokenizer still owns links and code examples.
+function markdownProseRows(lines, frontmatterEnd, fenced) {
+  const items = [];
+  const quotePrefix = /^(?: {0,3}>[ \t]?)+/;
+  const listMarker = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
+  const blockBoundary = /^(?:#{1,6}(?:[ \t]|$)|=+[ \t]*$|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|\[[^\]]+\]:)/;
+  let prior = "", quoteDepth = 0, listFence, emptyItem, htmlComment;
+  return lines.map((line, i) => {
+    if (i <= frontmatterEnd) return;
+    const quote = quotePrefix.exec(line)?.[0] ?? "";
+    const depth = quote.match(/>/g)?.length ?? 0;
+    const leading = indentationAfterQuote(line, 0, quote);
+    const quoteColumn = leading.origin;
+    const indent = leading.column - quoteColumn;
+    let start = leading.end, column = leading.column;
+    let content = line.slice(start);
+    let marker = listMarker.exec(content)?.[0];
+    let boundary = blockBoundary.test(content) || (prior && depth === quoteDepth && /^-[ \t]*$/.test(content));
+    const lazyQuote = depth < quoteDepth && prior && content && !marker && !boundary && !fenced[i] && !fenceMarker.test(content);
+    if (depth !== quoteDepth && !lazyQuote) {
+      items.length = 0;
+      prior = "";
+      listFence = undefined;
+      emptyItem = false;
+      htmlComment = false;
+      quoteDepth = depth;
+    }
+    if (listFence && (!content || indent >= listFence.column)) {
+      const close = fenceMarker.exec(content)?.[1];
+      if (close?.startsWith(listFence.marker) && indent - listFence.column < 4 &&
+          !content.slice(close.length).trim()) listFence = undefined;
+      fenced[i] = true;
+      return;
+    }
+    listFence = undefined;
+    if (htmlComment) {
+      htmlComment = !content.includes("-->");
+      return;
+    }
+    if (!content && emptyItem) items.pop();
+    emptyItem = false;
+    if (!content || (fenced[i] && fenced[i - 1])) {
+      prior = "";
+      return;
+    }
+
+    let previousItem;
+    if (!prior || marker || boundary || fenced[i]) {
+      while (items.length && indent < items.at(-1).column) previousItem = items.pop();
+    }
+    // A newly opened ordered list can interrupt prose only at number 1.
+    if (marker?.length > 1 && prior && parseInt(marker, 10) !== 1 &&
+        !(previousItem?.indent === indent && previousItem.type === marker.at(-1))) marker = undefined;
+    let relative = indent - (items.at(-1)?.column ?? 0);
+    while (marker && !boundary && relative < 4) {
+      const markerColumn = column + marker.length;
+      const padding = indentation(line, start + marker.length, markerColumn);
+      const width = padding.column - markerColumn;
+      const itemColumn = width > 4 || width === 0 ? markerColumn + 1 : padding.column;
+      items.push({ column: itemColumn - quoteColumn, indent: column - quoteColumn, type: marker.at(-1) });
+      relative = padding.column - itemColumn;
+      column = padding.column;
+      start = padding.end;
+      content = line.slice(start);
+      prior = "";
+      const innerQuote = relative < 4 && quotePrefix.exec(content)?.[0];
+      if (innerQuote) {
+        quoteDepth += innerQuote.match(/>/g).length;
+        const next = indentationAfterQuote(line, start, innerQuote, column);
+        relative = next.column - next.origin;
+        column = next.column;
+        start = next.end;
+        content = line.slice(start);
+      }
+      emptyItem = !content;
+      marker = listMarker.exec(content)?.[0];
+      boundary = blockBoundary.test(content);
+    }
+    const fence = items.length && relative < 4 && fenceMarker.exec(content)?.[1];
+    if (fence && (fence[0] !== "`" || !content.slice(fence.length).includes("`"))) {
+      fenced[i] = true;
+      listFence = { column: items.at(-1)?.column ?? 0, marker: fence };
+    }
+    if (!fenced[i] && relative < 4 && content.startsWith("<!--")) {
+      htmlComment = !content.includes("-->");
+      prior = "";
+      return;
+    }
+    if (!content || fenced[i] || (relative >= 4 && !prior)) {
+      prior = "";
+      return;
+    }
+    const sameParagraph = relative >= 4 || !boundary;
+    const row = { start, prior: sameParagraph ? prior : "" };
+    prior = sameParagraph ? (prior + " " + content.trimEnd().slice(-100)).slice(-100) : "";
+    return row;
+  });
+}
+
 // The Markdown tokenizer already consumes inline links and the supported link
 // tags. Keep paths it finds in other tags and reference-link labels marked too.
-function markdownMarks(lines, frontmatterEnd) {
-  const fenced = fencedRows(lines, frontmatterEnd);
+function markdownMarks(lines, frontmatterEnd, fenced) {
   const visible = lines.map((line, i) => (i <= frontmatterEnd || fenced[i]) ? " ".repeat(line.length) : line);
   const text = visible.join("\n");
   const tags = text.matchAll(/<!--[\s\S]*?(?:-->|$)|<\/?[a-z][\w:-]*(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi);
@@ -91,14 +213,14 @@ function markdownMarks(lines, frontmatterEnd) {
 
 // Use the existing YAML reader to identify scalar values and their owning rows.
 // Source columns distinguish actual text from mapping keys, quotes and comments.
-function yamlTextRows(text, lines) {
+function yamlTextRows(text, lines, resetAtBlank = false) {
   const { value, positions } = readYaml(text, 1, true);
   const starts = new Map();
   function visit(node) {
     for (const [key, line] of Object.entries(positions.get(node))) {
       const child = node[key];
       starts.set(line - 1, child);
-      const flow = Array.isArray(child) && positions.get(child).every(row => row === line);
+      const flow = Array.isArray(child) && positions.get(child)?.every(row => row === line);
       if (!flow && child && typeof child === "object" && positions.has(child)) visit(child);
     }
   }
@@ -107,7 +229,10 @@ function yamlTextRows(text, lines) {
   let active;
   return lines.map((line, i) => {
     let start = line.search(/\S/);
-    if (start < 0) return;
+    if (start < 0) {
+      if (resetAtBlank && active) active.prior = "";
+      return;
+    }
     if (starts.has(i)) {
       const scalar = starts.get(i);
       const field = yamlKey.exec(line);
@@ -144,6 +269,11 @@ function yamlTextRows(text, lines) {
   });
 }
 
+function instructionBefore(line, column, start, prior = "") {
+  const before = line.slice(Math.max(start, column - 100), column);
+  return instructionVerb.test(before) || (prior !== "" && instructionVerb.test((prior + " " + before).slice(-100)));
+}
+
 function referencesIn(file, bundleFolders, knownMarkdown = null) {
   const refs = new Map();
   const yaml = file.rel === "agents/openai.yaml";
@@ -157,8 +287,12 @@ function referencesIn(file, bundleFolders, knownMarkdown = null) {
   const guide = file.rel === "SKILL.md";
   const frontmatterEnd = guide && /^\uFEFF?---$/.test(lines[0])
     ? lines.findIndex((line, i) => i > 0 && /^---[ \t]*$/.test(line)) : -1;
+  const frontmatterLines = frontmatterEnd > 0 ? lines.slice(1, frontmatterEnd) : [];
+  const frontmatterRows = frontmatterLines.length ? yamlTextRows(frontmatterLines.join("\n"), frontmatterLines, true) : [];
   const textRows = yaml ? yamlTextRows(file.text, lines) : null;
-  const marksForLine = guide ? markdownMarks(lines, frontmatterEnd) : null;
+  const fenced = guide ? fencedRows(lines, frontmatterEnd) : null;
+  const proseRows = guide ? markdownProseRows(lines, frontmatterEnd, fenced) : null;
+  const marksForLine = guide ? markdownMarks(lines, frontmatterEnd, fenced) : null;
   let resumeLine = -1, resumeColumn = 0;
   for (let i = 0; i < lines.length; i++) {
     const marked = marksForLine?.(i);
@@ -179,6 +313,7 @@ function referencesIn(file, bundleFolders, knownMarkdown = null) {
     const guideProse = guide && !fence && !indentedCode.test(line);
     const fieldStart = frontmatter ? yamlKey.exec(line)?.[0].length ?? 0 : 0;
     const proseStart = frontmatter && /^["']/.test(line.slice(fieldStart)) ? fieldStart + 1 : fieldStart;
+    const proseRow = !fence && proseRows?.[i];
     const rows = textRows?.[i];
     let rowIndex = 0;
     function add(raw, kind, instruction = false, mention = false, proseInstruction) {
@@ -300,10 +435,14 @@ function referencesIn(file, bundleFolders, knownMarkdown = null) {
       } else if (!/(?:^|\s)(?:--output(?:-dir)?|-o)\s*=?\s*$/.test(prefix)) {
         const raw = match[3];
         const column = token.lastIndex - raw.length;
-        const inline = (frontmatter || guideProse || rows) && inCode(i, column);
+        const inline = (frontmatter || guideProse || proseRow || rows) && inCode(i, column);
         let proseInstruction;
-        if (!inline && (frontmatter || (guideProse && !marked(column)))) {
-          proseInstruction = instructionVerb.test(line.slice(Math.max(proseStart, match.index - 100), match.index));
+        if (!inline && frontmatter) {
+          const value = frontmatterRows[i - 1]?.[0];
+          const prior = value && column >= value.start && token.lastIndex <= value.end ? value.prior : "";
+          proseInstruction = instructionBefore(line, match.index, proseStart, prior);
+        } else if (!inline && proseRow && !marked(column)) {
+          proseInstruction = instructionBefore(line, match.index, proseRow.start, proseRow.prior);
         }
         while (rows?.[rowIndex]?.end < token.lastIndex) rowIndex++;
         const row = rows?.[rowIndex];

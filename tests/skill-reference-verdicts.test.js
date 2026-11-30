@@ -191,3 +191,116 @@ for (const [label, body, expected, files] of slashWordBoundaries) {
     assert.deepEqual(findings.map(f => [f.code, f.severity]), expected);
   });
 }
+
+const wrappedWordCases = [
+  ["F2 body instruction", "Before you publish, run\nscripts/deploy to check.", reviewReference],
+  ["F2 body instruction with article", "Then read the\nreferences/guide before you answer.", reviewReference],
+  ["F2 block description", "", reviewReference, withDescription("|\n    First, run\n    scripts/deploy before.")],
+  ["F2 wrapped quoted description", "", reviewReference, withDescription('"First, run\n  scripts/deploy before."')],
+  ["F2 non-instruction before wrap", "Before you publish, make\nassets/audio for the page.", noReference],
+  ["F2 blank line boundary", "Before you publish, run\n\nassets/audio for the page.", noReference],
+  ["F2 heading boundary", "## Run\nassets/audio for the page.", noReference],
+  ["F2 setext heading boundary", "Run\n===\nassets/audio for the page.", noReference],
+  ["F2 fence boundary", "Before you publish, run\n```bash\nRun\n```\nassets/audio for the page.", noReference],
+  ["F2 new list item boundary", "- Before you publish, run\n- assets/audio for the page.", noReference],
+  ["F2 new nested item boundary", "- Before you publish, run\n    - assets/audio for the page.", noReference],
+  ["F2 new frontmatter field boundary", "", noReference,
+    withDescription("|\n  Before you publish, run\nlicense: |\n  assets/audio for the page.")],
+  ["F2 blank line in block description", "", noReference,
+    withDescription("|\n  Before you publish, run\n\n  assets/audio for the page.")],
+  ["F3 nested bullet at two spaces", "- Media\n  - Make 3D assets/audio here.", noReference],
+  ["F3 nested bullet at four spaces", "- Media\n    - Make 3D assets/audio here.", noReference],
+  ["F3 nested tabbed bullet", "- Media\n\t- Make 3D assets/audio here.", noReference],
+  ["F3 nested list paragraph", "1. Media\n\n    Make 3D assets/audio here.", noReference],
+  ["F3 nested instruction", "- Media\n    - Run scripts/deploy first.", reviewReference],
+  ["F3 indented code outside a list", "Prepare a record.\n\n    scripts/deploy", brokenReference],
+  ["F3 indented code inside a list", "- Media\n\n      scripts/deploy", brokenReference],
+  ["F3 nested inline code", "- Media\n    - The script is `scripts/deploy`.", brokenReference],
+  ["F3 nested link", "- Media\n    - The [script](scripts/deploy) is used here.", brokenReference],
+  ["F3 nested fence", "- Media\n    - Notes\n\n        ```bash\n        scripts/deploy\n        ```", brokenReference],
+  ["F2 and F3 nested wrapped instruction", "- Media\n    - Before you publish, run\n      scripts/deploy to check.", reviewReference],
+];
+
+for (const [label, body, expected, files] of wrappedWordCases) {
+  test("slash words " + label, t => {
+    const skill = scan(t, body, files);
+    const findings = skill.findings.filter(f => f.code === "broken-reference" || f.code === "unverified-reference");
+    assert.deepEqual(findings.map(f => [f.code, f.severity]), expected);
+  });
+}
+
+test("F1 empty YAML tool list allows the CLI to report both skills", t => {
+  const { spawnSync } = require("node:child_process");
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "reference-empty-list-"));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const root = path.join(scratch, "collection");
+  const home = path.join(scratch, "home");
+  fs.mkdirSync(home);
+  for (const [name, description] of [
+    ["with-list", "Use when assembling a reference collection for an archive."],
+    ["healthy", "Use when scheduling a weekly walk around a neighborhood park."],
+  ]) {
+    const folder = path.join(root, name);
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "SKILL.md"), `---\nname: ${name}\ndescription: ${description}\n---\nPrepare a record.\n`);
+  }
+  const agents = path.join(root, "with-list", "agents");
+  fs.mkdirSync(agents);
+  fs.writeFileSync(path.join(agents, "openai.yaml"), 'interface:\n  display_name: "Empty list"\ndependencies:\n  tools: []\n');
+  const checker = require.resolve("../skills/audit-agent-skills/scripts/audit-skills");
+  const run = spawnSync(process.execPath, [checker, "--root", "t=" + root, "--json"], {
+    encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.summary.skills, 2);
+  assert.deepEqual(report.skills.map(skill => [skill.name, skill.findings.map(f => [f.code, f.severity])])
+    .sort(([left], [right]) => left.localeCompare(right)), [
+    ["healthy", []],
+    ["with-list", [["declared-dependency", "review"]]],
+  ]);
+});
+
+const emptyListCases = [
+  ["top-level list", "tools: []", [["openai-yaml-interface", "review"]]],
+  ["list containing an empty list", "a:\n  - []", [["openai-yaml-interface", "review"]]],
+  ["empty list beside a longer text value", 'interface:\n  short_description: "Make assets/audio for the archive."\ndependencies:\n  tools: []',
+    [["declared-dependency", "review"]]],
+  ["empty list beside a whole path value", 'interface:\n  icon_small: "assets/icon"\ndependencies:\n  tools: []',
+    [...brokenReference, ["declared-dependency", "review"]]],
+  ["nonempty list beside a whole path value", 'interface:\n  icon_small: "assets/icon"\ndependencies:\n  tools: [helper]',
+    [...brokenReference, ["declared-dependency", "review"], ["unsupported-dependency-type", "review"]]],
+];
+
+for (const [label, yaml, expected] of emptyListCases) {
+  test("F1 YAML " + label, t => {
+    const skill = scan(t, "Prepare a record.", { "agents/openai.yaml": yaml + "\n" });
+    assert.deepEqual(skill.findings.map(f => [f.code, f.severity]), expected);
+  });
+}
+
+const containerWordCases = [
+  ["F2 lazy continuation of a block quote", "> Before you publish, run\nscripts/deploy to check.", reviewReference],
+  ["F2 lazy continuation of a nested block quote", "> > Before you publish, run\n> scripts/deploy to check.", reviewReference],
+  ["F2 blank line ends a quoted paragraph", "> Before you publish, run\n\nassets/audio for archives.", noReference],
+  ["F2 wrapped quote in a list", "- > Before you publish, run\n  > scripts/deploy to check.", reviewReference],
+  ["F3 quoted tabbed list item", "> 1. Media\n> \n> \t\t- Make 3D assets/audio here.", noReference],
+  ["F3 quoted indented code inside a list", "> - Media\n> \n>   \tMake 3D assets/audio here.", brokenReference],
+  ["F3 code after a tab touching the quote marker", ">\t  scripts/deploy", brokenReference],
+  ["F3 prose after a tab touching the quote marker", ">\t scripts/deploy to check.", noReference],
+  ["F3 empty item followed by root indented code", "-\n\n    Make 3D assets/audio here.", brokenReference],
+  ["F3 two lists opened on one line", "- - Media\n\n      Make 3D assets/audio here.", noReference],
+  ["F3 another bullet below two lists opened on one line", "- - Media\n\n      - Make 3D assets/audio here.", noReference],
+  ["F3 ordered start cannot interrupt a paragraph", "Opening paragraph.\n2. Media\n\n    scripts/deploy", brokenReference],
+  ["F3 indented code after a setext heading", "Before you publish.\n-\n\n    scripts/deploy", brokenReference],
+  ["F3 indented code after an HTML comment", "<!-- comment -->\n    scripts/deploy", brokenReference],
+  ["F3 list indented code after an HTML comment", "- Media\n\n  <!-- comment -->\n      scripts/deploy", brokenReference],
+];
+
+for (const [label, body, expected] of containerWordCases) {
+  test("slash words " + label, t => {
+    const skill = scan(t, body);
+    const findings = skill.findings.filter(f => f.code === "broken-reference" || f.code === "unverified-reference");
+    assert.deepEqual(findings.map(f => [f.code, f.severity]), expected);
+  });
+}

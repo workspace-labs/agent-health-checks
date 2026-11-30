@@ -80,6 +80,35 @@ The baseline archive and candidate ran consecutively with the same default roots
 
 The sole removal was `higgsfield-generate` at `SKILL.md:5`, a structure finding with code `broken-reference`, severity error and message “Referenced file does not exist: assets/audio”. The skill moved from Broken to Needs review and moved down the verdict-sorted list. The other 242 findings matched field for field, and no findings were added. Existing safety findings continued to produce exit 2.
 
+### Corrective review round · 2026-11-30
+
+The first 30 regression tests ran against `be701e9` before the parser changed. Fifteen failed and 15 controls passed. With all 45 added tests applied to an export of the same commit, the focused verdict suite ran 110 tests. Eighty-eight passed, 22 failed and zero were skipped. The failures were all in new tests. The other 23 new tests were passing controls. All 45 new tests passed with the corrections.
+
+- **F1.** Five fixtures hit the empty-list crash on the baseline. They cover the two-skill CLI scan, a top-level empty list, a nested empty list, and an empty list next to each of the two YAML path forms. The corrected CLI reported both skills and exited 0. Longer YAML wording produced neither reference code. A missing whole-value path produced `broken-reference` with error severity. The nonempty-list control passed before and after.
+- **F2.** The two wrapped body instructions, the two wrapped frontmatter instructions and three wrapped blockquote variants went from neither reference code to `unverified-reference` with review severity. A new nested list item went from an erroneous `broken-reference` to neither code. The non-instruction wrap, blank lines, headings, fences, sibling items and a new frontmatter field stayed clear of both codes.
+- **F3.** The four-space and tabbed bullets, the list paragraph and two variants with multiple list markers on the same line went from `broken-reference` to neither reference code. The nested instruction and the combined wrapped nested instruction went from `broken-reference` to `unverified-reference` with review severity. Two blockquoted, tab-indented code controls regained their 0.13.0 `broken-reference` errors. The two-space bullet and quoted tabbed prose stayed quiet. Missing paths in plain or nested indented code, inline code, links and fences kept their `broken-reference` errors. Code after an empty list item, a Setext heading, a comment or an ordered marker that could not start a list also kept its error.
+
+The full local suite used `node --test --test-concurrency=2 --test-reporter=tap` in a temporary home for each Node version. All runs exited 0 with zero cancellations and left their fixture directories empty.
+
+| Node | Tests | Passed | Failed | Skipped |
+|---|---:|---:|---:|---:|
+| 20.20.2 | 985 | 985 | 0 | 0 |
+| 22.23.1 | 985 | 985 | 0 | 0 |
+| 24.22.1 | 985 | 985 | 0 | 0 |
+| 26.13.1 | 985 | 985 | 0 | 0 |
+
+The repeated read-only installed comparison reproduced the totals and sole finding removal above. Skill identities, sources and coverage matched.
+
+On Apple silicon macOS with Node 20.20.2, the timing probe called `referencesIn` and consumed its results without inspecting the filesystem. It used four warmups and 15 measured runs per shape and size.
+
+| Body lines | Nested list median | Wrapped paragraph median |
+|---:|---:|---:|
+| 5,000 | 7.20 ms | 11.00 ms |
+| 10,000 | 14.25 ms | 22.12 ms |
+| 20,000 | 29.16 ms | 45.03 ms |
+
+At four times the input size, the median took about 4.1 times as long for each shape.
+
 ## Step 8 Part 2 · Fix round 1 · 0.13.0 · 2026-11-26
 
 The baseline at `1678b71` passed 873/873 tests on Node 20.20.2. All five review rows reproduced before either rule changed. On Apple silicon macOS, the corrected suite passed **886/886** on each of Node **20.20.2, 22.23.1, 24.22.1 and 26.13.1** with `node --test --test-concurrency=2 --test-reporter=tap`. All four runs had zero failures, skips and cancellations. Each left its temporary home and scratch directory empty.
