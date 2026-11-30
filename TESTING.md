@@ -109,6 +109,40 @@ On Apple silicon macOS with Node 20.20.2, the timing probe called `referencesIn`
 
 At four times the input size, the median took about 4.1 times as long for each shape.
 
+### F4 corrective review · 2026-11-30
+
+The new verdict test measures the combined length of inputs sent to thematic-break checks that recognize a spaced dash break and reject a trailing word. Its 3,025-character fixture sent 2,285,073 characters through those checks on `353ca86`, exceeding the budget of four times the line length. The test failed there and passed after the fix. The fixture also verifies that the instruction at the end of the line still produces `unverified-reference` with review severity.
+
+On Apple silicon macOS with Node 20.20.2, both versions parsed the same single-line inputs ending in `x`. The probe timed `referencesIn` and consumed its results with no filesystem inspection. Each shape had four warmups with 256 tokens. Slow cases used one observation. Cases with an initial time under 100 ms use the median of five observations. Each token in a mixed input counts once.
+
+| Tokens on the line | `353ca86` 10,000 | 20,000 | 40,000 | Fixed 10,000 | 20,000 | 40,000 |
+|---|---:|---:|---:|---:|---:|---:|
+| Dash and space | 358.34 ms | 1,421.32 ms | 5,768.30 ms | 1.99 ms | 2.19 ms | 4.61 ms |
+| Dash and tab | 373.47 ms | 1,487.71 ms | 6,010.09 ms | 1.50 ms | 1.33 ms | 2.48 ms |
+| Asterisk and space | 372.19 ms | 1,453.59 ms | 5,823.71 ms | 1.17 ms | 1.84 ms | 4.25 ms |
+| Plus and space | 1.16 ms | 2.17 ms | 4.59 ms | 0.96 ms | 2.22 ms | 4.18 ms |
+| `1.` and space | 1.06 ms | 2.26 ms | 4.46 ms | 1.04 ms | 2.08 ms | 4.46 ms |
+| `1)` and space | 1.04 ms | 2.24 ms | 4.76 ms | 1.00 ms | 2.23 ms | 4.94 ms |
+| Mixed `- * +` | 1.03 ms | 2.07 ms | 4.56 ms | 0.95 ms | 2.07 ms | 4.42 ms |
+| Mixed dash and blockquote marker | 3.29 ms | 5.43 ms | 11.50 ms | 2.96 ms | 5.25 ms | 11.06 ms |
+
+On `353ca86`, uniform dash and asterisk inputs took about four times as long when the input doubled. The thematic-break check rescanned each remaining suffix. With the fix, doubling from 20,000 to 40,000 tokens took 1.86 to 2.31 times as long across all shapes. The smallest measurements varied by fractions of a millisecond across runs.
+
+The archived `353ca86` CLI took 5,934.44 ms on the 40,000-dash fixture and exited 0. The fixed CLI read a 1,048,574-byte file in 137.79 ms and exited 0. The JSON report marked the root as read and reported one Universal skill, zero findings and all 1,048,481 body bytes.
+
+Against `353ca86`, seed `0x4f34a86d` generated 25,000 distinct Markdown inputs with 42,387 reference records. Every returned reference field matched. All 34 targeted fixtures also matched across reference fields, full findings and verdicts. Those fixtures include compact and spaced thematic breaks, headings and link definitions after one or more markers, and 1,000-marker prefixes in front of ordinary wording, an instruction and inline code. The long prefixes preserved no finding, `unverified-reference` with review severity, and `broken-reference` with error severity, respectively. A scratch copy that skipped the boundary check inside the list loop differed on 192 generated inputs and 14 targeted fixtures, demonstrating that the comparison could detect a change.
+
+The full local suite used `node --test --test-concurrency=2 --test-reporter=tap` with a temporary home. Each run exited 0 with zero cancellations and left its fixture directories empty.
+
+| Node | Tests | Passed | Failed | Skipped | Separate F4 runs passed |
+|---|---:|---:|---:|---:|---:|
+| 20.20.2 | 986 | 986 | 0 | 0 | 5 of 5 |
+| 22.23.1 | 986 | 986 | 0 | 0 | 5 of 5 |
+| 24.22.1 | 986 | 986 | 0 | 0 | 5 of 5 |
+| 26.13.1 | 986 | 986 | 0 | 0 | 5 of 5 |
+
+The consecutive read-only scans of `700f284` and the correction reproduced the installed-skill totals and sole Higgsfield finding removal above. All 242 remaining findings matched by skill identity and finding fields. No finding was added.
+
 ## Step 8 Part 2 · Fix round 1 · 0.13.0 · 2026-11-26
 
 The baseline at `1678b71` passed 873/873 tests on Node 20.20.2. All five review rows reproduced before either rule changed. On Apple silicon macOS, the corrected suite passed **886/886** on each of Node **20.20.2, 22.23.1, 24.22.1 and 26.13.1** with `node --test --test-concurrency=2 --test-reporter=tap`. All four runs had zero failures, skips and cancellations. Each left its temporary home and scratch directory empty.

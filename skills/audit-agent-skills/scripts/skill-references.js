@@ -80,13 +80,31 @@ function indentationAfterQuote(line, start, prefix, column = 0) {
   return { ...indentation(line, start + prefix.length, column), origin };
 }
 
+function thematicBreakSuffix(line) {
+  let offset = line.length - 1;
+  while (line[offset] === " " || line[offset] === "\t") offset--;
+  const marker = line[offset];
+  if (marker !== "-" && marker !== "*" && marker !== "_") return;
+
+  // A break needs three of the same marker. Save the rightmost valid start
+  // so each list marker can check its remaining suffix in constant time.
+  let count = 0, lastStart = -1;
+  for (; offset >= 0; offset--) {
+    const char = line[offset];
+    if (char === marker) {
+      if (++count === 3) lastStart = offset;
+    } else if (char !== " " && char !== "\t") break;
+  }
+  if (lastStart !== -1) return { marker, first: offset + 1, lastStart };
+}
+
 // Track list content columns and the tail of the current paragraph solely for
 // unmarked word pairs. The existing tokenizer still owns links and code examples.
 function markdownProseRows(lines, frontmatterEnd, fenced) {
   const items = [];
   const quotePrefix = /^(?: {0,3}>[ \t]?)+/;
   const listMarker = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
-  const blockBoundary = /^(?:#{1,6}(?:[ \t]|$)|=+[ \t]*$|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|\[[^\]]+\]:)/;
+  const blockBoundary = /^(?:#{1,6}(?:[ \t]|$)|=+[ \t]*$|\[[^\]]+\]:)/;
   let prior = "", quoteDepth = 0, listFence, emptyItem, htmlComment;
   return lines.map((line, i) => {
     if (i <= frontmatterEnd) return;
@@ -97,8 +115,11 @@ function markdownProseRows(lines, frontmatterEnd, fenced) {
     const indent = leading.column - quoteColumn;
     let start = leading.end, column = leading.column;
     let content = line.slice(start);
+    const thematicBreak = thematicBreakSuffix(line);
+    const atBoundary = () => (thematicBreak && line[start] === thematicBreak.marker &&
+      start >= thematicBreak.first && start <= thematicBreak.lastStart) || blockBoundary.test(content);
     let marker = listMarker.exec(content)?.[0];
-    let boundary = blockBoundary.test(content) || (prior && depth === quoteDepth && /^-[ \t]*$/.test(content));
+    let boundary = atBoundary() || (prior && depth === quoteDepth && /^-[ \t]*$/.test(content));
     const lazyQuote = depth < quoteDepth && prior && content && !marker && !boundary && !fenced[i] && !fenceMarker.test(content);
     if (depth !== quoteDepth && !lazyQuote) {
       items.length = 0;
@@ -157,7 +178,7 @@ function markdownProseRows(lines, frontmatterEnd, fenced) {
       }
       emptyItem = !content;
       marker = listMarker.exec(content)?.[0];
-      boundary = blockBoundary.test(content);
+      boundary = atBoundary();
     }
     const fence = items.length && relative < 4 && fenceMarker.exec(content)?.[1];
     if (fence && (fence[0] !== "`" || !content.slice(fence.length).includes("`"))) {

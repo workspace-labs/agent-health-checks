@@ -304,3 +304,27 @@ for (const [label, body, expected] of containerWordCases) {
     assert.deepEqual(findings.map(f => [f.code, f.severity]), expected);
   });
 }
+
+test("F4 long list prefixes do not repeatedly check long thematic-break suffixes", t => {
+  const body = "- ".repeat(1500) + "Run scripts/deploy first.";
+  const nativeTest = RegExp.prototype.test;
+  let checkedLength = 0;
+  // Count the input to thematic-break checks instead of relying on machine speed.
+  const probe = t.mock.method(RegExp.prototype, "test", function (input) {
+    if (!this.global && !this.sticky && typeof input === "string" &&
+        input.length > 128 && input.startsWith("- ") &&
+        nativeTest.call(this, "- - -") && !nativeTest.call(this, "- - - x")) {
+      checkedLength += input.length;
+    }
+    return nativeTest.call(this, input);
+  });
+  let skill;
+  try {
+    skill = scan(t, body);
+  } finally {
+    probe.mock.restore();
+  }
+  assertSingle(skill, "Needs review", "unverified-reference", "scripts/deploy");
+  assert.ok(checkedLength <= 4 * body.length,
+    `Thematic-break checks received ${checkedLength} characters for a ${body.length}-character line`);
+});
