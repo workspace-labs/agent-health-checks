@@ -11,6 +11,75 @@ node --test
 
 Run from the repository root. The suite uses Node’s built-in test runner and creates its fixtures in the system temporary directory. See the dated runs below for the exact versions tested.
 
+## Slash words in skill references · 0.13.1 · 2026-11-30
+
+The clean `700f284` baseline passed 886 of 886 tests on Node 20.20.2. Before the parser changed, the required fixtures failed on rows 1–10 and 20 and on the Arabic example. Rows 11–19, 21 and 22 and the other extra cases already passed. With all 54 new fixtures run against the archived baseline, the focused verdict suite recorded 65 tests, 39 passed, 26 failed and zero skipped. The 14 additional failures exercised quoted instructions, combining marks, prose at the start of a line or after a fenced block, YAML scalar boundaries and repeated paths with different amounts of evidence. All 65 verdict tests passed with the fix.
+
+### Local Node matrix
+
+Each Apple silicon macOS 27.2.1 run used `node --test --test-concurrency=2 --test-reporter=tap` with a temporary home and scratch directory. Each exited 0 with zero cancellations and left its temporary directories empty.
+
+| Node | Tests | Passed | Failed | Skipped |
+|---|---:|---:|---:|---:|
+| 20.20.2 | 940 | 940 | 0 | 0 |
+| 22.23.1 | 940 | 940 | 0 | 0 |
+| 24.22.1 | 940 | 940 | 0 | 0 |
+| 26.13.1 | 940 | 940 | 0 | 0 |
+
+### Reference findings before and after
+
+`B` means `broken-reference` with error severity. `R` means `unverified-reference` with review severity. None means neither code. The fixtures checked both code and severity.
+
+| Case | Fixture | 0.13.0 at `700f284` | 0.13.1 |
+|---|---|---|---|
+| 1 | One-line description with `assets/audio` | B · Broken | None · Universal |
+| 2 | Block description indented two spaces | B | None |
+| 3 | Block description indented four spaces | B | None |
+| 4 | `assets/audio` in body prose | B | None |
+| 5 | `scripts/tests` in body prose | B | None |
+| 6 | `references/citations` in body prose | B | None |
+| 7 | `assets/audio/video` in body prose | B | None |
+| 8 | `assets/audio` in prose with `assets/a.svg` present | B | None |
+| 9 | “Check the references/citations.” | B | R |
+| 10 | “Run scripts/deploy first.” | B · Broken | R · Needs review |
+| 11 | `scripts/Makefile` | B | B |
+| 12 | `scripts/deploy-site` | B | B |
+| 13 | `scripts/run_all` | B | B |
+| 14 | `assets/.env` | B | B |
+| 15 | `scripts/gone.sh` | B | B |
+| 16 | `scripts/deploy` in inline code | B | B |
+| 17 | `./scripts/deploy` | B | B |
+| 18 | `${CLAUDE_SKILL_DIR}/scripts/deploy` | B | B |
+| 19 | `scripts/deploy` as a link target and in a bash fence | B in both | B in both |
+| 20 | `assets/audio` inside a longer YAML description | B | None |
+| 21 | `assets/icon` as a whole quoted YAML value | B | B |
+| 22 | “Run scripts/deploy first.” with the file present | None | None |
+| Arabic | `assets/صوت` in body prose | B | None |
+| Same line | Bare `scripts/deploy` before the inline code path | B | B |
+| Same line reversed | Inline code path before the bare `scripts/deploy` | B | B |
+| Unquoted YAML | `assets/icon` as a whole unquoted YAML value | B | B |
+
+A temporary symlink fixture pointed `assets` outside the skill. Both versions returned Needs review with the same `unverified-reference` and `symlink-skipped` review findings.
+
+### Read-only installed-skill comparison
+
+The baseline archive and candidate ran consecutively with the same default roots and Node 20.20.2. Node's filesystem permissions allowed reads. The comparison matched findings by skill identity and compared every finding field. Skill digests, sources and scan coverage matched.
+
+| Metric | 0.13.0 at `700f284` | 0.13.1 |
+|---|---:|---:|
+| Skills | 62 | 62 |
+| Identical mirrors | 40 | 40 |
+| Findings | 243 | 242 |
+| Universal | 26 | 26 |
+| Claude-ready | 0 | 0 |
+| Codex-ready | 0 | 0 |
+| Workspace-specific | 1 | 1 |
+| Needs review | 34 | 35 |
+| Broken | 1 | 0 |
+| Exit code | 2 | 2 |
+
+The sole removal was `higgsfield-generate` at `SKILL.md:5`, a structure finding with code `broken-reference`, severity error and message “Referenced file does not exist: assets/audio”. The skill moved from Broken to Needs review and moved down the verdict-sorted list. The other 242 findings matched field for field, and no findings were added. Existing safety findings continued to produce exit 2.
+
 ## Step 8 Part 2 · Fix round 1 · 0.13.0 · 2026-11-26
 
 The baseline at `1678b71` passed 873/873 tests on Node 20.20.2. All five review rows reproduced before either rule changed. On Apple silicon macOS, the corrected suite passed **886/886** on each of Node **20.20.2, 22.23.1, 24.22.1 and 26.13.1** with `node --test --test-concurrency=2 --test-reporter=tap`. All four runs had zero failures, skips and cancellations. Each left its temporary home and scratch directory empty.

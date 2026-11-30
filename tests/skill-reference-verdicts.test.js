@@ -92,3 +92,102 @@ test("only the Markdown link is a hard claim for an unconventional folder in SKI
   assert.ok(skill.findings.some(f => f.message === "Could not verify reference: manual/other.md"));
   assert.ok(skill.findings.some(f => f.message === "Could not verify reference: manual/picture.png"));
 });
+
+const brokenReference = [["broken-reference", "error"]];
+const reviewReference = [["unverified-reference", "review"]];
+const noReference = [];
+const archiveDescription = "Use when making 3D assets/audio for an archive collection.";
+
+function withDescription(description) {
+  return { "SKILL.md": "---\nname: sample\ndescription: " + description + "\n---\nPrepare a record.\n" };
+}
+
+function withYaml(value) {
+  return { "agents/openai.yaml": "interface:\n" + value + "\n" };
+}
+
+const slashWordCases = [
+  ["01 one-line description", "", noReference, withDescription(archiveDescription), "Universal"],
+  ["02 description indented two spaces", "", noReference, withDescription("|\n  " + archiveDescription)],
+  ["03 description indented four spaces", "", noReference, withDescription("|\n    " + archiveDescription)],
+  ["04 assets in prose", "Make 3D assets/audio here.", noReference],
+  ["05 scripts in prose", "Help people write scripts/tests quickly.", noReference],
+  ["06 references in prose", "Compare the references/citations in a paper.", noReference],
+  ["07 several slash words", "Make 3D assets/audio/video here.", noReference],
+  ["08 assets folder exists", "Make 3D assets/audio here.", noReference, { "assets/a.svg": "<svg/>" }],
+  ["09 instruction with an article", "Check the references/citations.", reviewReference],
+  ["10 instruction verb", "Run scripts/deploy first.", reviewReference, {}, "Needs review"],
+  ["11 capital letters", "The build uses scripts/Makefile.", brokenReference],
+  ["12 hyphen", "The build uses scripts/deploy-site.", brokenReference],
+  ["13 underscore", "The build uses scripts/run_all.", brokenReference],
+  ["14 leading dot", "Keys sit in assets/.env here.", brokenReference],
+  ["15 extension", "The build uses scripts/gone.sh.", brokenReference],
+  ["16 inline code", "The tool is `scripts/deploy`.", brokenReference],
+  ["17 relative prefix", "The tool is ./scripts/deploy here.", brokenReference],
+  ["18 skill variable prefix", "The tool is ${CLAUDE_SKILL_DIR}/scripts/deploy here.", brokenReference],
+  ["19a link target", "The tool is [the script](scripts/deploy).", brokenReference],
+  ["19b shell fence", "```bash\nscripts/deploy\n```", brokenReference],
+  ["20 YAML description", "Prepare a record.", noReference,
+    withYaml('  short_description: "Make 3D assets/audio for archives"')],
+  ["21 whole quoted YAML value", "Prepare a record.", brokenReference, withYaml('  icon_small: "assets/icon"')],
+  ["22 present target", "Run scripts/deploy first.", noReference, { "scripts/deploy": "" }],
+  ["extra Arabic", "Make 3D assets/صوت for an archive.", noReference],
+  ["extra same line with prose first", "Make scripts/deploy or run `scripts/deploy`.", brokenReference],
+  ["extra same line with inline code first", "Make `scripts/deploy` or run scripts/deploy.", brokenReference],
+  ["extra whole unquoted YAML value", "Prepare a record.", brokenReference, withYaml("  icon_small: assets/icon")],
+];
+
+for (const [label, body, expected, files, status] of slashWordCases) {
+  test("slash words " + label, t => {
+    const skill = scan(t, body, files);
+    const findings = skill.findings.filter(f => f.code === "broken-reference" || f.code === "unverified-reference");
+    assert.deepEqual(findings.map(f => [f.code, f.severity]), expected);
+    if (status) assert.equal(skill.status, status);
+  });
+}
+
+const slashWordBoundaries = [
+  ["digit", "The build uses scripts/step2 here.", brokenReference],
+  ["encoded spelling", "The tool is assets/%61udio here.", brokenReference],
+  ["line locator", "The tool is scripts/deploy:12 here.", brokenReference],
+  ["combining mark", "Keep assets/cafe\u0301 in the collection.", noReference],
+  ["begins a prose line", "Assets for the archive.\nassets/audio surface in examples.", noReference],
+  ["quoted frontmatter instruction", "", reviewReference, withDescription('"Run scripts/deploy first when preparing the archive."')],
+  ["indented code", "Prepare a record.\n\n    scripts/deploy", brokenReference],
+  ["fence inside a block quote", "> ```bash\n> scripts/deploy\n> ```", brokenReference],
+  ["fence inside a list", "- ```bash\n  scripts/deploy\n  ```", brokenReference],
+  ["prose after leaving a fenced block quote", "> ```bash\n> echo ready\n\nMake assets/audio here.", noReference],
+  ["HTML tag", 'Store <span data-file="assets/icon">the icon</span>.', brokenReference],
+  ["reference-style link", "See [the assets/icon][picture].\n\n[picture]: overview.md", brokenReference,
+    { "overview.md": "" }],
+  ["reference link with a wrapped destination", "See [the assets/icon][picture].\n\n[picture]:\n  overview.md", brokenReference,
+    { "overview.md": "" }],
+  ["HTML example in a fence does not mark later prose", "```bash\n<!--\n```\nMake assets/audio here.", noReference],
+  ["YAML quoted instruction", "Prepare a record.", reviewReference,
+    withYaml('  short_description: "Run scripts/deploy first."')],
+  ["YAML plain prose", "Prepare a record.", noReference, withYaml("  short_description: Make assets/audio here.")],
+  ["YAML comment after a whole value", "Prepare a record.", brokenReference, withYaml("  icon_small: assets/icon # local icon")],
+  ["YAML path in a comment", "Prepare a record.", brokenReference, withYaml('  short_description: "Archive output" # See assets/audio')],
+  ["YAML prose in a block value", "Prepare a record.", noReference, withYaml("  short_description: |\n    assets/audio are archived.")],
+  ["YAML whole block value", "Prepare a record.", brokenReference, withYaml("  icon_small: |\n    assets/icon")],
+  ["YAML wrapped quoted instruction", "Prepare a record.", reviewReference,
+    withYaml('  short_description: "Run\n    scripts/deploy first."')],
+  ["YAML folded instruction", "Prepare a record.", reviewReference,
+    withYaml("  short_description: >\n    Run\n    scripts/deploy first.")],
+  ["YAML flow sequence with one whole value and one longer value", "Prepare a record.", brokenReference,
+    withYaml('  examples: ["assets/icon", "Make assets/audio for the archive."]')],
+  ["YAML comment outside a sequence's block value", "Prepare a record.", brokenReference,
+    withYaml("  examples:\n    - detail: |\n        Some example text\n      # Path assets/audio")],
+  ["YAML same pair in prose and as a whole value on separate lines", "Prepare a record.", brokenReference,
+    withYaml("  short_description: Make assets/icon here.\n  icon_small: assets/icon")],
+  ["instruction after quiet prose on the same line", "Make scripts/deploy, and run scripts/deploy.", reviewReference],
+  ["quiet prose after an instruction on the same line", "Run scripts/deploy or mention scripts/deploy.", reviewReference],
+];
+
+for (const [label, body, expected, files] of slashWordBoundaries) {
+  test("slash words boundary " + label, t => {
+    const skill = scan(t, body, files);
+    const findings = skill.findings.filter(f => f.code === "broken-reference" || f.code === "unverified-reference");
+    assert.deepEqual(findings.map(f => [f.code, f.severity]), expected);
+  });
+}

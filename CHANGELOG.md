@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.13.1] - 2026-11-30
+
+- Skills Checker now recognizes slash-separated wording such as `assets/audio` in skill descriptions and prose. When a bare lowercase path with no extension has a missing target, ordinary wording produces no finding and a preceding instruction verb asks for review. Marked paths and standalone YAML path values still report missing files.
+
 ## [0.13.0] - 2026-11-26
 
 - Skills Checker now reports commands that run when a skill loads, hooks that run automatically and unrestricted Bash grants. These findings produce exit 2 so a caller can pause before installation.
