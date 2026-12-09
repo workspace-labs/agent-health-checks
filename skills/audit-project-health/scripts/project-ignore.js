@@ -35,8 +35,6 @@ function readIgnoreFile(file, limits, timeExpired) {
   finally { if (descriptor !== undefined) fs.closeSync(descriptor); }
 }
 
-const FOLDER_WILDCARDS = new Set(["*", "/*", "**", "*/"]);
-
 function withoutTrailingSpace(line) {
   let end = line.length;
   while (line[end - 1] === " ") {
@@ -125,7 +123,11 @@ function compileRule(line) {
   if (!segments.length || segments.some(segment => !segment)) return null;
   const parts = segments.map(segment => !basenameOnly && segment === "**" ? "*" : compileSegment(segment));
   if (parts.includes(null)) return null;
-  return { negated, directoryOnly, basenameOnly, parts, broad: !negated && FOLDER_WILDCARDS.has(pattern) };
+  // A globstar component uses the "*" marker. Other wildcard-only components
+  // have no literal tokens, including literals introduced by a backslash escape.
+  const broad = parts.every(part => part === "*" ||
+    (Array.isArray(part) && part.every(token => token.literal === undefined)));
+  return { negated, directoryOnly, basenameOnly, parts, broad };
 }
 
 function segmentMatches(tokens, name) {

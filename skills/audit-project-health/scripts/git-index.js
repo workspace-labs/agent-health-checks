@@ -78,7 +78,7 @@ function addTrackedAliases(root, gitStat, paths, observedPaths, timeExpired) {
   return timeExpired() ? null : paths;
 }
 
-// Missing .git metadata at the project root proves no local index tracks a file.
+// A missing index can establish that no local index tracks a file.
 // Read the path table as data, without running Git or interpreting repository config.
 function readGitTrackedPaths(root, timeExpired, observedPaths = []) {
   if (timeExpired()) return null;
@@ -89,9 +89,22 @@ function readGitTrackedPaths(root, timeExpired, observedPaths = []) {
   if (!gitStat.isDirectory() || timeExpired()) return null;
 
   const index = path.join(git, "index");
+  let listed;
+  try { listed = fs.lstatSync(index); }
+  catch (error) {
+    if (error?.code !== "ENOENT" || timeExpired()) return null;
+    // A fresh repository can lack an index. Keep the finding if .git itself
+    // disappeared or changed while checking the index path.
+    try {
+      const current = fs.lstatSync(git);
+      if (current.isDirectory() && current.dev === gitStat.dev && current.ino === gitStat.ino && !timeExpired()) {
+        return new Set();
+      }
+    } catch { /* The index path could not be verified. */ }
+    return null;
+  }
   let descriptor;
   try {
-    const listed = fs.lstatSync(index);
     if (!listed.isFile() || listed.size > INDEX_LIMIT || listed.size < 32 || timeExpired()) return null;
     if (fs.realpathSync(index) !== index || timeExpired()) return null;
     descriptor = fs.openSync(index, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);

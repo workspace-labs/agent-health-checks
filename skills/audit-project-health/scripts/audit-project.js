@@ -494,7 +494,9 @@ function auditProject(options = {}) {
   for (const file of collected.files) {
     if (timeExpired()) break;
     if (file.binary || file.skipped || !isRuntimeSource(file.rel, options.profile)) continue;
-    if (isBundledSource(file)) bundledFiles.push(file.rel);
+    const bundled = isBundledSource(file, timeExpired);
+    if (bundled === null) break;
+    if (bundled) bundledFiles.push(file.rel);
     else runtimeSourceFiles.push(file);
   }
   collected.notices.push(...bundledSourceNotices(bundledFiles));

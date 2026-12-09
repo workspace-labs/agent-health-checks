@@ -48,7 +48,7 @@ function isFileAnchor(source, index, skipTrivia) {
   return source[index] === ")";
 }
 
-function checkedPath(source, start, end, skipTrivia, readLiteral) {
+function checkedPath(source, start, skipTrivia, readLiteral) {
   EXISTS_SYNC.lastIndex = start;
   if (!EXISTS_SYNC.test(source)) return null;
   const argument = skipTrivia(source, EXISTS_SYNC.lastIndex);
@@ -58,12 +58,29 @@ function checkedPath(source, start, end, skipTrivia, readLiteral) {
   if (!literal) return null;
   let close = skipTrivia(source, literal.end);
   if (joined && source[close] === ")") close = skipTrivia(source, close + 1);
-  return source[close] === ")" && skipTrivia(source, close + 1) === end ? literal.spec : null;
+  return source[close] === ")" ? { spec: literal.spec, end: skipTrivia(source, close + 1) } : null;
 }
 
-function createImportGuards(source, words, blockEnds, skipTrivia, readLiteral) {
+function loadEnd(source, callEnd, wraps, skipTrivia) {
+  if (source[callEnd] !== ")") return -1;
+  let end = skipTrivia(source, callEnd + 1);
+  while (wraps && source[end] === ")") {
+    wraps--;
+    end = skipTrivia(source, end + 1);
+  }
+  if (wraps) return -1;
+  LOAD_MEMBER.lastIndex = end;
+  while (LOAD_MEMBER.test(source)) {
+    end = skipTrivia(source, LOAD_MEMBER.lastIndex);
+    LOAD_MEMBER.lastIndex = end;
+  }
+  return end;
+}
+
+function createImportGuards(source, words, blockEnds, ternaryHeads, skipTrivia, readLiteral) {
   const tryStarts = new Map();
   const ifStarts = new Map();
+  const trueArms = new Map();
   const guardedSpans = new Map();
   const hasExistenceCheck = source.includes("existsSync");
   let reanchored = false;
@@ -84,8 +101,8 @@ function createImportGuards(source, words, blockEnds, skipTrivia, readLiteral) {
     if (!condition) return;
     const checked = new Map();
     for (const term of condition.terms) {
-      const spec = checkedPath(source, term.start, term.end, skipTrivia, readLiteral);
-      if (spec) checked.set(spec, nextLineEnd(term.start));
+      const check = checkedPath(source, term.start, skipTrivia, readLiteral);
+      if (check && check.end === term.end) checked.set(check.spec, nextLineEnd(term.start));
     }
     if (!checked.size) return;
     const body = skipTrivia(source, condition.end);
@@ -124,26 +141,27 @@ function createImportGuards(source, words, blockEnds, skipTrivia, readLiteral) {
     if (hasExistenceCheck && word === "if" && source[next] === "(") registerIfGuard(next);
   }
 
+  // Start at a lexical expression boundary so `!existsSync(...)` and
+  // `ready || existsSync(...)` cannot masquerade as a direct condition.
+  for (const head of ternaryHeads) {
+    const check = checkedPath(source, skipTrivia(source, head), skipTrivia, readLiteral);
+    if (!check || source[check.end] !== "?" || [".", "?"].includes(source[check.end + 1])) continue;
+    const positive = guardPrefix(source, skipTrivia(source, check.end + 1));
+    trueArms.set(positive.start, { spec: check.spec, wraps: positive.wraps });
+  }
+
   function isOptional(index, spec, callEnd) {
     if (ifStarts.get(index)?.has(spec)) return true;
+    const positive = trueArms.get(index);
+    if (positive?.spec === spec && source[loadEnd(source, callEnd, positive.wraps, skipTrivia)] === ":") return true;
     const group = guardedSpans.get(spec);
     if (group) {
       while (group.spans[group.cursor]?.end <= index) group.cursor++;
       if (group.spans[group.cursor]?.start < index) return true;
     }
-    let wrappers = tryStarts.get(index);
-    if (wrappers === undefined || source[callEnd] !== ")") return false;
-    let end = skipTrivia(source, callEnd + 1);
-    while (wrappers && source[end] === ")") {
-      wrappers--;
-      end = skipTrivia(source, end + 1);
-    }
-    if (wrappers) return false;
-    LOAD_MEMBER.lastIndex = end;
-    while (LOAD_MEMBER.test(source)) {
-      end = skipTrivia(source, LOAD_MEMBER.lastIndex);
-      LOAD_MEMBER.lastIndex = end;
-    }
+    const wrappers = tryStarts.get(index);
+    if (wrappers === undefined) return false;
+    let end = loadEnd(source, callEnd, wrappers, skipTrivia);
     if (source[end] === ";") end = skipTrivia(source, end + 1);
     if (source[end] !== "}") return false;
     const catcher = skipTrivia(source, end + 1);

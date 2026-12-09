@@ -11,6 +11,28 @@ node --test
 
 Run from the repository root. The suite uses Node’s built-in test runner and creates its fixtures in the system temporary directory. See the dated runs below for the exact versions tested.
 
+## Project Checker Round 1 · Fix Round 1 · 0.14.0 · 2026-12-09
+
+On `04b9c27`, 27 of the 38 new tests failed as expected and 11 controls passed.
+
+- **F1, eight failures.** Separate patterns `**/`, `???/`, `?`, `??`, `[a-z]*/`, `/**/**/` and `/[!0-9]?*/` lacked a disclosure and hid matching folders. The broad-negation case failed alongside its literal, escaped and narrower pattern controls. The fix discloses every broad line and keeps the previously hidden source visible. The `?` and `???/` fixtures now both report the two missing imports in `src/` and `x/`.
+- **F2, ten failures.** The baseline treated a webpack comment, a long string assignment, a long comment, marker spellings in inert literals, Browserify markers in inert text, long template text and blank lines, and marker and long prose cases in each of JSX and TSX as bundle evidence. Those fixtures now receive code checks. The minified filename, Browserify loader and long executable line still produce the bundled-file notice.
+- **F3, one failure.** An ignored `.env` was high after `git init` with no index. The fix gives it the untracked-file notice. A linked, non-regular or unreadable index still keeps the high finding.
+- **F4, three failures.** The direct same-path ternary, its nested `path.join` and dynamic import form, and the true-arm load in a two-arm fixture now receive the optional-load notice. Other paths and false-arm loads remain confirmed.
+- **F5, two failures.** The changelog and reference each lacked the same-file `self` and JSX extension limits. Both documents now record the observed behavior.
+- **F6, three failures.** `./src`, `src` and `app` each suppressed a missing import and package entry. The fix reports them as confirmed. The `.` fixture already reported both and `lib` still gives unbuilt-output notices.
+
+Final `node --test --test-reporter=tap` totals on Apple silicon macOS 27.2.1:
+
+| Node | Tests | Passed | Failed | Skipped |
+|---|---:|---:|---:|---:|
+| 20.20.2 | 1,138 | 1,138 | 0 | 0 |
+| 22.23.1 | 1,138 | 1,138 | 0 | 0 |
+| 24.22.1 | 1,138 | 1,138 | 0 | 0 |
+| 26.13.1 | 1,138 | 1,138 | 0 | 0 |
+
+Seven authorized project scans ran read-only, baseline and candidate in succession at the default limits. Each pair returned identical status, exit code, summary, findings, notices and file count. The checker version remains 0.14.0.
+
 ## Project Checker false alarms · 0.14.0 · 2026-12-09
 
 The clean `ea6c0ba` baseline passed all 986 original tests on Node 20.20.2. The staged Part A suite passed 1,040 tests and the staged Part B suite passed 1,058, both on Node 20.20.2. The final matrix ran `node --test --test-reporter=tap` on Apple silicon macOS 27.2.1.

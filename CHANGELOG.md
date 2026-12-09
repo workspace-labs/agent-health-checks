@@ -6,7 +6,11 @@
 - The checker applies root and nested Git ignore patterns to folders and names exclusions. It recognizes nested build and tool output, macOS app bundles and bundled or minified code. The import pass prioritizes application source and package entry folders before the 24-finding cap, and coverage counts files whose import checks completed.
 - Protected files that are both ignored and untracked receive a notice. Findings containing only `.npmrc` or `debug.keystore` are medium. Names ending in `.env` receive protection with template exceptions. The scanner distinguishes calls to global `eval` from definitions, type members, a locally declared `self` and JSX text.
 - Scan limits include assets and credentials within ignored directories, which are not traversed or reported individually. A scan from a repository subfolder cannot read its parents' ignore rules. A TypeScript configuration extended from a package supplies no `rootDirs` to the checker.
+- The checker does not track scope for `self`. Declaring `const self = this` in a function also suppresses top-level `self.eval(code)` in the same file.
+- The checker recognizes JSX text only in `.jsx` and `.tsx` files. Text between JSX tags in a `.js` file can still be counted as code.
 - Three existing assertions were updated with owner approval. The TypeScript substitution through an escaping link now expects one unchecked import and keeps its refusal and outside-content checks. The four Capacitor lookalike cases expect a named `.gradle` skip and keep the broken import under web assets. The protected-file test keeps an exact full-string match for its expanded verification guidance.
+- Wildcard-only Git patterns are listed and left unapplied to folders. Bundle detection uses loader markers and long lines in code, with comments, strings and recognized JSX text excluded.
+- An ignored protected file in a fresh Git repository with no index gets an untracked-file notice. A same-path `existsSync` ternary gets an optional-load notice when its guarded load is absent. A TypeScript `outDir` that names the project root, `src` or `app` no longer classifies the source path as output.
 
 ## [0.13.1] - 2026-11-30
 

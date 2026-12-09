@@ -3,6 +3,7 @@
 const { createImportGuards } = require("./import-guards");
 
 const LINE_BREAK = /[\r\n\u2028\u2029]/;
+const TERNARY_HEAD_AFTER = new Set(["(", "{", ";", ",", ":", "=", "=>", "return"]);
 
 function skipTrivia(source, index) {
   while (index < source.length) {
@@ -257,6 +258,11 @@ function executableImportWordStarts(text, filename = "", { onGuardToken, markup,
       continue;
     }
     const possiblePostfix = char === "!" && !context.regex;
+    if (onGuardToken) {
+      const assignment = char === "=" && next !== "=" && next !== ">" && !/[=!<>]/.test(source[i - 1] || "");
+      if (assignment || "(,;:".includes(char)) onGuardToken(char, start);
+      if (char === "=" && next === ">") onGuardToken("=>", start);
+    }
     if (char === "(") {
       context.parens.push({ control: context.control, callable: context.callable });
       context.control = false;
@@ -371,15 +377,17 @@ function* relativeImportLiterals(source, filename) {
       const tryGuard = source.includes("try");
       const existsGuard = source.includes("existsSync");
       const requireBinding = source.includes("createRequire");
+      const ternaryHeads = existsGuard ? new Set([0]) : new Set();
       const guardToken = tryGuard || existsGuard || requireBinding ? (word, index) => {
         if ((tryGuard && word === "try") || (existsGuard && word === "if") || (requireBinding && word === "require")) {
           words.push({ word, index });
         }
         if (existsGuard && word === "{") braces.push(index);
         if (existsGuard && word === "}" && braces.length) blockEnds.set(braces.pop(), index);
+        if (existsGuard && TERNARY_HEAD_AFTER.has(word)) ternaryHeads.add(index + word.length);
       } : undefined;
       starts = executableImportWordStarts(source, filename, { onGuardToken: guardToken });
-      if (words.length) guards = createImportGuards(source, words, blockEnds, skipTrivia, readLiteral);
+      if (words.length || ternaryHeads.size) guards = createImportGuards(source, words, blockEnds, ternaryHeads, skipTrivia, readLiteral);
     }
     if (!starts.has(match.index)) continue;
     const call = match[0].endsWith("(");
@@ -398,23 +406,27 @@ function* relativeImportLiterals(source, filename) {
   }
 }
 
-function maskJsxForCodeRules(source, filename, timeExpired) {
+const JSX_VALUE_MARKER = "\u0001";
+
+function maskJsxForCodeRules(source, filename, timeExpired, { excludeMarkupFromLength = false } = {}) {
   if (!/\.[jt]sx$/i.test(filename) || !source.includes("<")) return source;
   const markup = [];
   if (!executableImportWordStarts(source, filename, { markup, timeExpired })) return null;
   if (!markup.length) return source;
 
   const parts = [];
+  const value = excludeMarkupFromLength ? JSX_VALUE_MARKER : "0";
+  const padding = excludeMarkupFromLength ? "\0" : " ";
   let offset = 0;
   for (const { start, end } of markup) {
     if (timeExpired()) return null;
     // Preserve newlines and offsets. The value marker lets a slash after JSX
     // act as division in the source tokenizer.
-    parts.push(source.slice(offset, start), "0", source.slice(start + 1, end).replace(/[^\r\n\u2028\u2029]/g, " "));
+    parts.push(source.slice(offset, start), value, source.slice(start + 1, end).replace(/[^\r\n\u2028\u2029]/g, padding));
     offset = end;
   }
   parts.push(source.slice(offset));
   return parts.join("");
 }
 
-module.exports = { executableImportWordStarts, relativeImportLiterals, maskJsxForCodeRules };
+module.exports = { executableImportWordStarts, relativeImportLiterals, maskJsxForCodeRules, JSX_VALUE_MARKER };

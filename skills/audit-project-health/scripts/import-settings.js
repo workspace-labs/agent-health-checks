@@ -96,8 +96,10 @@ function importProjectContext({ pkg, fileMap, rootEntries, timeExpired = () => f
   const rootDirs = rootEntries.some(entry => entry.name === "tsconfig.json")
     ? readRootDirs("tsconfig.json", tsconfig, fileMap, new Set(), 0, timeExpired)
     : [];
+  const declaredOutDir = configurationPath(".", tsconfig?.compilerOptions?.outDir);
+  const outDir = [".", "src", "app"].includes(declaredOutDir) ? "" : declaredOutDir;
   return {
-    bundler, rootDirs, outDir: configurationPath(".", tsconfig?.compilerOptions?.outDir),
+    bundler, rootDirs, outDir,
     mobile: hasDep("react-native") || hasDep("expo"), vue: hasDep("@vue/cli-service"),
   };
 }

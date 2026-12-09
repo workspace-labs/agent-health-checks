@@ -20,9 +20,9 @@ For TypeScript importers, Project Checker looks for `.ts`, `.tsx` and `.d.ts` al
 
 For TypeScript imports, the checker checks mirrors declared in `compilerOptions.rootDirs`. It reads the root `tsconfig.json` and follows up to five relative `extends` links to admitted configuration files inside the project. An absent mirror or a relative configuration the checker could not read makes a missing import unchecked. An `extends` package name is treated as having no `rootDirs`.
 
-React Native and Expo enable platform and image density suffix checks. Vue CLI enables extensionless lookup of `.vue` files. A load guarded by a one-statement `try` with `catch`, or by a nearby `if` that checks the same path with `existsSync`, gets an optional-load notice when absent. Relative calls to a `require` created with a different anchor get an unchecked notice.
+React Native and Expo enable platform and image density suffix checks. Vue CLI enables extensionless lookup of `.vue` files. An absent load gets an optional-load notice when it is guarded by a one-statement `try` with `catch`, a nearby `if` checking the same path with `existsSync`, or the true arm of a ternary with that same direct existence check. Relative calls to a `require` created with a different anchor get an unchecked notice.
 
-An import or package entry whose first missing folder is known output can receive a notice while build or install output is absent. Output evidence comes from `node_modules`, the conventional output names other than `vendor`, the root TypeScript `outDir`, or the project's ignore rules. A missing file in an existing output directory can still be confirmed.
+An import or package entry whose first missing folder is known output can receive a notice while build or install output is absent. Output evidence comes from `node_modules`, the conventional output names other than `vendor`, the root TypeScript `outDir`, or the project's ignore rules. The project root, `src` and `app` are excluded from the `outDir` allowance. A missing file in an existing output directory can still be confirmed.
 
 Project metadata proves additional artifact boundaries before traversal: an Electron dependency
 plus `build.directories.output`; a TypeScript dependency plus a test command's explicit `tsc
@@ -50,7 +50,11 @@ Only the root package receives project-level checks. Dependency and tool-cache n
 
 Project Checker uses bounded, regular `.gitignore` files in each visited folder and the root `.git/info/exclude`. It applies Git's folder matching and ordered negation. An excluded parent prevents re-inclusion of a child. A wildcard-only folder exclusion gets a notice and is skipped. The checker still inspects individual files matched by ignore patterns. Ignored folders are named in `git-ignored-folders`, with a count beyond the first 20. Protected and oversized files inside those folders are outside the scan. A scan starting in a repository subfolder cannot see the parent repository's ignore rules. See [Git’s ignore-file reference](https://git-scm.com/docs/gitignore).
 
-A protected file gets a notice when the ignore rules match it and the checker can establish that it is untracked. This requires either no root `.git` entry or a bounded regular Git index v2 or v3 from which the checker can read the path table without following links. A protected `.env` in a repository subfolder scanned by itself can still produce a high finding when the ignore rule lives above the scan root. A finding made up solely of `.npmrc` and `debug.keystore` files is medium severity.
+A protected file gets a notice when the ignore rules match it and the checker can establish that it is untracked. The checker recognizes three cases. The root has no `.git` entry, a regular `.git` directory has no index yet, or a bounded regular Git index v2 or v3 has a readable path table with no matching entry. The checker reads these paths without following links. A protected `.env` in a repository subfolder scanned by itself can still produce a high finding when the ignore rule lives above the scan root. A finding made up solely of `.npmrc` and `debug.keystore` files is medium severity.
+
+The checker does not track scope for `self`. Declaring `const self = this` in a function also suppresses top-level `self.eval(code)` in the same file.
+
+The checker recognizes JSX text only in `.jsx` and `.tsx` files. Text between JSX tags in a `.js` file can still be counted as code.
 
 ## Optional profile: workspace
 

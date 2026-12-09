@@ -1,18 +1,39 @@
 "use strict";
 
 const path = require("node:path");
+const { maskJsxForCodeRules } = require("./import-context");
+const { maskSourceCommentsAndLiterals } = require("./source-evidence");
 
+const webpackMarker = /\b__webpack_require__\b/;
 const browserifyLookup = "e[i][0].call(p.exports,function(r){var n=e[i][1][r];return o(n||r)},p,p.exports,r,e,n,t)";
 const browserifyPrelude = "function r(e,n,t){function o(i,f){if(!n[i]){if(!e[i]){";
 const prefixBytes = 64 * 1024;
 const lineLimit = 5000;
+const lineBreak = /\r\n|[\r\n\u2028\u2029]/;
 
-function isBundledSource({ rel, text }) {
-  if (path.posix.basename(rel).includes(".min.") || /\b__webpack_require__\b/.test(text) ||
-      (text.includes(browserifyPrelude) && text.includes(browserifyLookup))) return true;
-  if (text.length <= lineLimit) return false;
-  const prefix = Buffer.from(text.slice(0, prefixBytes)).subarray(0, prefixBytes).toString("utf8");
-  return prefix.split(/\r\n|[\r\n\u2028\u2029]/).some(line => line.length > lineLimit && Array.from(line).length > lineLimit);
+function hasBundlerMarker(text) {
+  return webpackMarker.test(text) || (text.includes(browserifyPrelude) && text.includes(browserifyLookup));
+}
+
+function isBundledSource({ rel, text }, timeExpired = () => false) {
+  if (path.posix.basename(rel).includes(".min.")) return true;
+  const mayHaveMarker = hasBundlerMarker(text);
+  const prefix = text.length > lineLimit
+    ? Buffer.from(text.slice(0, prefixBytes)).subarray(0, prefixBytes).toString("utf8") : "";
+  const mayHaveLongLine = prefix.split(lineBreak).some(line => line.length > lineLimit);
+  if (!mayHaveMarker && !mayHaveLongLine) return false;
+
+  // The JSX parser needs the closing tag even when it falls after the line prefix.
+  const source = maskJsxForCodeRules(text, rel, timeExpired, { excludeMarkupFromLength: true });
+  if (source === null) return null;
+  const code = maskSourceCommentsAndLiterals(mayHaveMarker ? source : source.slice(0, prefix.length), timeExpired);
+  if (code === null) return null;
+  if (mayHaveMarker && hasBundlerMarker(code)) return true;
+  return mayHaveLongLine && code.slice(0, prefix.length).split(lineBreak).some(line => {
+    if (line.length <= lineLimit) return false;
+    const outsideLiterals = line.replaceAll("\0", "");
+    return outsideLiterals.length > lineLimit && /\S/.test(outsideLiterals) && Array.from(outsideLiterals).length > lineLimit;
+  });
 }
 
 function bundledSourceNotices(sortedFilePaths) {

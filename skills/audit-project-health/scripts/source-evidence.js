@@ -1,16 +1,19 @@
 "use strict";
 
+const { JSX_VALUE_MARKER } = require("./import-context");
+
 function isExplicitNodeCli(text) {
   return /^#![^\r\n]*\bnode(?:\s|$)/.test(String(text || ""));
 }
 
-function sourceTokens(text, timeExpired) {
+function sourceTokens(text, timeExpired, onInert) {
   const source = String(text || "");
   const tokens = [];
   const interpolations = [];
   const controlParens = [];
   let nextTimeCheck = 8192;
   let inTemplate = false;
+  let templateStart = 0;
   const regexPrefixWords = new Set([
     "await", "case", "delete", "do", "else", "in", "instanceof", "new",
     "of", "return", "throw", "typeof", "void", "yield",
@@ -27,8 +30,13 @@ function sourceTokens(text, timeExpired) {
 
     if (inTemplate) {
       if (char === "\\") i += 2;
-      else if (char === "`") { i++; inTemplate = false; canStartRegex = false; }
-      else if (char === "$" && next === "{") {
+      else if (char === "`") {
+        i++;
+        onInert?.(templateStart, i);
+        inTemplate = false;
+        canStartRegex = false;
+      } else if (char === "$" && next === "{") {
+        onInert?.(templateStart, i);
         tokens.push({ value: "{", index: i });
         interpolations.push(0);
         i += 2;
@@ -38,20 +46,32 @@ function sourceTokens(text, timeExpired) {
       continue;
     }
 
-    if (/\s/.test(char)) { i++; continue; }
+    if (onInert && char === JSX_VALUE_MARKER) {
+      // JSX supplies an expression value and contributes no literal code length.
+      onInert(i, i + 1);
+      i++;
+      canStartRegex = false;
+      continue;
+    }
+    if (/\s/.test(char) || (onInert && char === "\0")) { i++; continue; }
 
     if ((char === "/" && next === "/") || (i === 0 && char === "#" && next === "!")) {
+      const start = i;
       i += 2;
       while (i < source.length && !/[\r\n\u2028\u2029]/.test(source[i])) i++;
+      onInert?.(start, i);
       continue;
     }
     if (char === "/" && next === "*") {
+      const start = i;
       i += 2;
       while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) i++;
       i = Math.min(source.length, i + 2);
+      onInert?.(start, i);
       continue;
     }
     if (char === "`") {
+      templateStart = i;
       tokens.push({ value: char, index: i++ });
       inTemplate = true;
       continue;
@@ -65,11 +85,13 @@ function sourceTokens(text, timeExpired) {
         if (source[i] === quote) { i++; break; }
         i++;
       }
+      onInert?.(start, i);
       tokens.push({ value: source.slice(start, i), index: start });
       canStartRegex = false;
       continue;
     }
     if (char === "/" && canStartRegex) {
+      const start = i;
       tokens.push({ value: "/", index: i });
       let inClass = false;
       i++;
@@ -81,6 +103,7 @@ function sourceTokens(text, timeExpired) {
         i++;
       }
       while (/[a-z]/i.test(source[i] || "")) i++;
+      onInert?.(start, i);
       canStartRegex = false;
       continue;
     }
@@ -106,7 +129,11 @@ function sourceTokens(text, timeExpired) {
       if (char === "{") interpolations[top]++;
       else if (char === "}") {
         if (interpolations[top]) interpolations[top]--;
-        else { interpolations.pop(); inTemplate = true; }
+        else {
+          interpolations.pop();
+          inTemplate = true;
+          templateStart = i + 1;
+        }
       }
     }
     const value = source.startsWith("===", i) ? "===" : source.startsWith("==", i) ? "==" : char;
@@ -126,7 +153,20 @@ function sourceTokens(text, timeExpired) {
     canStartRegex = /[({[,:;=!?&|+\-*%^~<>]/.test(char);
     i += value.length;
   }
+  if (inTemplate) onInert?.(templateStart, source.length);
   return tokens;
+}
+
+function maskSourceCommentsAndLiterals(source, timeExpired) {
+  const parts = [];
+  let offset = 0;
+  const tokens = sourceTokens(source, timeExpired, (start, end) => {
+    parts.push(source.slice(offset, start), source.slice(start, end).replace(/[^\r\n\u2028\u2029]/g, "\0"));
+    offset = end;
+  });
+  if (!tokens || timeExpired()) return null;
+  parts.push(source.slice(offset));
+  return parts.join("");
 }
 
 const electronRules = new Map([
@@ -368,4 +408,4 @@ function executableEvidence(source, electron, timeExpired, filename = "") {
   return { debug, dynamic, settings, mainGuard };
 }
 
-module.exports = { isExplicitNodeCli, electronRules, executableEvidence };
+module.exports = { isExplicitNodeCli, electronRules, executableEvidence, maskSourceCommentsAndLiterals };
