@@ -68,7 +68,7 @@ The following checks cover skill loading, permissions, Markdown, persistent chan
 - `standing-file-write` notes an instruction to write to a file that can affect later sessions.
 - `look-alike-name` names another installed skill with a one-edit difference or matching look-alike characters.
 
-A Broken frontmatter verdict can identify an incorrectly shaped optional field. Use text for `license` and `compatibility` and a map for `metadata`. The decoded name must match the folder exactly. The description limit is 1,024 Unicode code points.
+A Broken frontmatter verdict can identify an incorrectly shaped optional field. Supply text for `license` and `compatibility` and a map for `metadata`, or leave these fields empty. The checker treats YAML null as omitted. The decoded name must match the folder exactly. An empty name gives `missing-name`. The description limit is 1,024 Unicode code points.
 
 For missing references, open the reported destination line. The checker reads nested Markdown links, list paragraphs and wrapped reference definitions. It ignores references inside Markdown HTML comments and YAML comments. Folders containing only desktop metadata are skipped during discovery.
 

@@ -39,7 +39,7 @@ Asking the agent that is about to do the work is not an answer. That's an opinio
 | **Skills Checker** | The instructions agents load | Structure, trigger wording, safety signals, portability, cross-model compatibility |
 | **Project Checker** | JavaScript and TypeScript projects | Structure, broken local references, risky patterns, testing gaps, performance signals, maintainability |
 
-Skills Checker compares the decoded skill name with its folder, validates the shape of optional frontmatter fields and counts description length in Unicode code points.
+Skills Checker compares the decoded skill name with its folder, treats null optional fields as omitted, checks the shape of supplied values and counts description length in Unicode code points.
 
 It resolves nested Markdown links and wrapped reference definitions, ignores references in comments and skips folders containing only desktop metadata. English trigger wording can produce an informational note. The script checks recognize wrapped destructive commands, global JavaScript fetch calls and calls bound to Python requests imports.
 

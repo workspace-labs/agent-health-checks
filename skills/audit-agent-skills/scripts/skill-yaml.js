@@ -42,7 +42,9 @@ function readYaml(source, firstLine, foldFrontmatterQuotes = false) {
   const keyPattern = /^(?:(['"])([\w.-]+)\1|([\w.-]+))[ \t]*:(?:[ \t]+(.*)|$)/;
   function withoutComment(text) {
     const match = /(?:^|[ \t])#/.exec(text);
-    return (match ? text.slice(0, match.index) : text).trimEnd();
+    let end = match ? match.index : text.length;
+    while (end && (text[end - 1] === " " || text[end - 1] === "\t")) end--;
+    return text.slice(0, end);
   }
   function plain(text, row) {
     const clean = withoutComment(text);
@@ -136,6 +138,7 @@ function readYaml(source, firstLine, foldFrontmatterQuotes = false) {
       if (row.content && row.indent <= parentIndent) break;
       if (width === undefined) {
         if (row.content) {
+          if (deepestLeadingBlank && row.indent < deepestLeadingBlank.indent && row.content.startsWith("#")) break;
           width = row.indent;
           if (deepestLeadingBlank && deepestLeadingBlank.indent > width) flag("invalid-yaml", deepestLeadingBlank);
         } else if (!deepestLeadingBlank || row.indent > deepestLeadingBlank.indent) {

@@ -66,7 +66,7 @@ test("each optional metadata field is checked against its expected shape", t => 
     ["compatibility", "\n  - " + "a".repeat(600), "list"], ["compatibility", "{}", "map"],
     ["metadata", "MIT", "text"], ["metadata", "[]", "list"],
     ["license", "true", "boolean"], ["compatibility", "\n  123", "number"],
-    ["compatibility", "1".repeat(600), "number"], ["license", "null", "null"], ["compatibility", "", "null"],
+    ["compatibility", "1".repeat(600), "number"],
   ]) {
     const skill = scan(t, description, [field + ": " + value]);
     assert.equal(skill.status, "Broken", field);
@@ -84,4 +84,52 @@ test("description limit counts supplementary characters as single Unicode code p
   const overLimit = scan(t, atLimit + "🌱");
   assert.equal(overLimit.status, "Broken");
   assert.deepEqual(overLimit.findings.map(f => f.code), ["description-too-long"]);
+});
+
+test("F6 plain names retain trailing Unicode space and discard YAML separation", t => {
+  for (const space of ["\u00a0", "\u2003", "\u3000", "\u205f", "\u1680", "\ufeff"]) {
+    for (const suffix of ["", " \t# comment"]) {
+      const skill = scan(t, description, [], "swatches" + space + suffix);
+      assert.equal(skill.frontmatter.name, "swatches" + space);
+      assert.deepEqual(skill.findings.map(f => f.code), ["invalid-name", "folder-name-mismatch"]);
+    }
+  }
+  for (const name of ["swatches ", "swatches\t", "swatches \t# comment"]) {
+    assert.deepEqual(scan(t, description, [], name).findings, []);
+  }
+});
+
+test("F7 a shallower comment can follow an empty YAML block", t => {
+  for (const [style, expected] of [["|", ""], [">-", ""], ["|+", "\n"]]) {
+    const skill = scan(t, description, ["license: " + style, "    ", " # c", "metadata: {}"]);
+    assert.deepEqual(skill.findings, []);
+    assert.equal(skill.frontmatter.license, expected);
+  }
+  const content = scan(t, description, ["license: |", "    ", "    # c", "metadata: {}"]);
+  assert.deepEqual(content.findings, []);
+  assert.equal(content.frontmatter.license, "\n# c\n");
+  const invalid = scan(t, description, ["license: |", "    ", "  text", "metadata: {}"]);
+  assert.deepEqual(invalid.findings.map(f => f.code), ["invalid-yaml"]);
+});
+
+test("F8 an empty name produces a single missing-name finding", t => {
+  for (const name of ["", "''", "'   '"]) {
+    const skill = scan(t, description, [], name);
+    assert.equal(skill.status, "Broken");
+    assert.deepEqual(skill.findings.map(f => f.code), ["missing-name"]);
+  }
+  assert.deepEqual(scan(t, description, [], "swatches").findings, []);
+});
+
+test("F9 null optional fields are accepted as omitted", t => {
+  for (const field of ["license: null", "compatibility:", "metadata:", "license: ~",
+    "metadata: Null", "compatibility: NULL", "license: # comment"]) {
+    const skill = scan(t, description, [field]);
+    assert.equal(skill.status, "Universal", field);
+    assert.deepEqual(skill.findings, [], field);
+  }
+  assert.deepEqual(scan(t).findings, []);
+  for (const field of ["metadata: 'null'", "metadata: ''", "compatibility: false"]) {
+    assert.deepEqual(scan(t, description, [field]).findings.map(f => f.code), ["invalid-field-type"], field);
+  }
 });

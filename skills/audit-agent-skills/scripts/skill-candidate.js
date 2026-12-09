@@ -47,6 +47,7 @@ function checkFrontmatterFields(parsed, description, findings) {
   for (const [field, expected] of [["license", "text"], ["compatibility", "text"], ["metadata", "map"]]) {
     if (!Object.hasOwn(fm, field)) continue;
     const shape = fieldShape(fm[field], parsed.plainFields.has(field));
+    if (shape === "null") continue;
     if (shape !== expected) {
       findings.push(finding("structure", "error", "invalid-field-type",
         `${field} must be ${expected}, found ${shape}`, "SKILL.md", lines[field], `Write ${field} as ${expected}.`));
@@ -127,9 +128,11 @@ function auditCandidate(candidate, limits) {
   if (parsed.ok || parsed.issue?.code === "unverified-yaml") {
     if (!scalar(fm.name) && !parsed.unknownKeys && !parsed.unknownFields.has("name")) findings.push(finding("structure", "error", "missing-name", "Frontmatter is missing name", "SKILL.md", 2, "Add a name matching the skill folder."));
     if (!description && !parsed.unknownKeys && !parsed.unknownFields.has("description")) findings.push(finding("structure", "error", "missing-description", "Frontmatter is missing description", "SKILL.md", 2, "Describe what the skill does and when it should trigger."));
-    if (declaredName.length > 64) findings.push(finding("structure", "error", "name-too-long", "Skill name exceeds 64 characters", "SKILL.md", lineOf(raw, "name:"), "Shorten the skill and folder name to 64 characters or fewer."));
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(declaredName)) findings.push(finding("structure", "error", "invalid-name", "Name must use lowercase letters, digits, and single hyphens", "SKILL.md", lineOf(raw, "name:"), "Rename the skill and folder with portable hyphen-case."));
-    if (declaredName !== folder) findings.push(finding("structure", "error", "folder-name-mismatch", `Frontmatter name '${declaredName}' does not match folder '${folder}'`, "SKILL.md", lineOf(raw, "name:"), "Make the frontmatter name and parent folder identical."));
+    if (scalar(declaredName)) {
+      if (declaredName.length > 64) findings.push(finding("structure", "error", "name-too-long", "Skill name exceeds 64 characters", "SKILL.md", lineOf(raw, "name:"), "Shorten the skill and folder name to 64 characters or fewer."));
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(declaredName)) findings.push(finding("structure", "error", "invalid-name", "Name must use lowercase letters, digits, and single hyphens", "SKILL.md", lineOf(raw, "name:"), "Rename the skill and folder with portable hyphen-case."));
+      if (declaredName !== folder) findings.push(finding("structure", "error", "folder-name-mismatch", `Frontmatter name '${declaredName}' does not match folder '${folder}'`, "SKILL.md", lineOf(raw, "name:"), "Make the frontmatter name and parent folder identical."));
+    }
     if (Array.from(description).length > 1024) findings.push(finding("structure", "error", "description-too-long", "Description exceeds the 1024-character compatibility limit", "SKILL.md", lineOf(raw, "description:"), "Shorten the description while preserving what and when."));
     if (!parsed.body.trim()) findings.push(finding("structure", "review", "empty-body", "SKILL.md has no instruction body", "SKILL.md", raw.split(/\r?\n/).length, "Add concise operating instructions."));
     const bodyLines = parsed.body.split(/\r?\n/).length;

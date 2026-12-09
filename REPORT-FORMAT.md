@@ -85,9 +85,9 @@ For multiple extra fields, the message lists each field and product separated by
 
 ### Skill findings in 0.18.0
 
-`invalid-field-type` is a structure error. The message is `<field> must be <expected>, found <shape>` at the field's line in `SKILL.md`. `license` and `compatibility` require text. `metadata` requires a map. A field with the wrong shape gives the skill a Broken verdict.
+`invalid-field-type` is a structure error. The message is `<field> must be <expected>, found <shape>` at the field's line in `SKILL.md`. A null `license`, `compatibility` or `metadata` is treated as omitted. For supplied values, `license` and `compatibility` require text and `metadata` requires a map. A wrong shape gives the skill a Broken verdict.
 
-Name format and folder matching use the decoded YAML name, including spaces inside quotes. The 1,024-character description limit counts Unicode code points. A supplementary character such as an emoji counts once.
+Name format and folder matching use the decoded YAML name, including spaces inside quotes and trailing Unicode spaces in a plain scalar. YAML discards trailing ASCII spaces and tabs in plain names. An empty name gives only `missing-name`. The 1,024-character description limit counts Unicode code points. A supplementary character such as an emoji counts once.
 
 Markdown link destinations decode semicolon-terminated HTML character references and backslash-escaped ASCII punctuation once. The checker supports 32 nested square-bracket pairs in a label, counting the outer pair, and 32 nested parenthesis pairs inside a destination. When a reference definition puts the destination on the next line, the finding points to that line. List continuation paragraphs use the item's content indentation. HTML comments in Markdown and YAML comments in frontmatter and `agents/openai.yaml` contribute no references. A missing conventional bundle path in an indented code example still produces `broken-reference`.
 
