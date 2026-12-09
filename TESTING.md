@@ -21,6 +21,14 @@ The 19 new regression tests all failed against the original implementation at `d
 
 On the same macOS release, Node 20.20.2, 22.23.1, 24.22.1 and 26.13.1 each passed all 1,421 tests with zero skips. The 16 new regression tests each failed on `7374270`. They cover the 15 review findings and the additional English trigger forms. The label-depth test checks the documentation and exercises both 32 and 33 bracket pairs.
 
+### Skills Checker fix round 2 · Windows line endings
+
+On `e213ddc`, each Windows job reported 1,393 passed, one failed and 27 skipped. The English trigger inflections test failed when it read `compatibility.md` with CRLF line endings. Each macOS job passed all 1,421 tests. Each Ubuntu job passed 1,419 and skipped two. [GitHub Actions run 48409216165](https://github.com/workspace-labs/agent-health-checks/actions/runs/48409216165)
+
+On Apple silicon macOS 27.2.1 with Node 24.22.1, converting only `compatibility.md` to CRLF in a temporary checkout reproduced the same assertion failure on `e213ddc`. With the test normalizing CRLF to LF on read, the same test passed against the same document. Across the five test files changed since `d2736db`, this was the only assertion that required a change.
+
+On that Mac, `node --test` passed all 1,421 tests with zero failures and zero skips on each of Node 20.20.2, 22.23.1, 24.22.1 and 26.13.1.
+
 ## Project Checker Round 3b · Fix Round 2 · 0.17.0 · 2026-12-09
 
 On commit `7de0abf`, each Windows job on Node 20, 22, 24 and 26 ran 1,386 tests with 1,357 passed, two failed and 27 skipped. The source and ZIP signature readers' opened-file `ino` tests failed because adding one to a large Windows inode number can round back to the original value. The test now substitutes 1 or 2, whichever differs from the original, using the same numeric type for both numbers and BigInts. [GitHub Actions run #69](https://github.com/workspace-labs/agent-health-checks/actions/runs/48367548500)

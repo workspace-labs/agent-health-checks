@@ -138,6 +138,6 @@ test("English trigger inflections invokes and invoking match whole words", t => 
     assert.equal(skill.findings.some(f => f.code === "unclear-trigger"), note, term);
     assert.equal(skill.status, "Universal", term);
   }
-  const doc = fs.readFileSync(path.join(__dirname, "../skills/audit-agent-skills/references/compatibility.md"), "utf8");
+  const doc = fs.readFileSync(path.join(__dirname, "../skills/audit-agent-skills/references/compatibility.md"), "utf8").replace(/\r\n/g, "\n");
   assert.match(doc, /^### Trigger wording\n\n[^\n]*invoking[^\n]*\n\n### Description listing budgets$/m);
 });
