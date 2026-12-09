@@ -11,6 +11,14 @@ node --test
 
 Run from the repository root. The suite uses Node’s built-in test runner and creates its fixtures in the system temporary directory. See the dated runs below for the exact versions tested.
 
+## Project Checker Round 2 · Fix Round 3 · 0.15.0 · 2026-12-09
+
+On `09031da`, all six macOS and Ubuntu jobs passed. Each Windows job (Node 20, 22 and 24) reported 1,191 tests with 1,166 passed, one failed and 24 skipped. The test `R13 no home lookup still permits a normal scan and protects the filesystem root` expected the POSIX wording on Windows. The test now expects the exact `home-not-resolved` message for the running platform. [GitHub Actions run 48308463640](https://github.com/workspace-labs/agent-health-checks/actions/runs/48308463640)
+
+Windows skipped 24 tests per job, up from 23 in 0.14.0. The new skip is `R12 macOS backing volume and home aliases are refused before listing`, which runs only on macOS.
+
+On Apple silicon macOS 27.2.1, `node --test --test-reporter=tap` passed all 1,191 tests with zero failures or skips on each of Node 20.20.2, 22.23.1, 24.22.1 and 26.13.1.
+
 ## Project Checker Round 2 · Fix Round 2 · 0.15.0 · 2026-12-09
 
 The H1 fixed-clock test on `f99a741` failed at the status assertion with Watch where it expected Unavailable. Listing had stopped before reaching `src/`. The collector read three root metadata files and zero sources finished both passes. The fixed test passes, including its Watch control for a source-free project whose listing finished and whose reads later hit the time bound.

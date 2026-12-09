@@ -117,6 +117,11 @@ The supported package declaration `projectDoctor.intentionalLargeAssets` keeps i
 
 **Coverage in 0.8.0.** The optional module property `profile: "workspace"` enables the same layout rules as the CLI. An unknown module profile returns Unavailable and names the value. Both entry points refuse the home directory and its ancestors by directory identity, including the volume that holds home. On Windows, this includes the resolved home drive and accepts other drive roots. When home cannot be resolved, the checker still refuses filesystem roots (every drive root on Windows) and reports a non-actionable `home-not-resolved` notice.
 
+The `home-not-resolved` JSON notice uses these message templates.
+
+- Windows uses `Could not resolve the home folder (HOME=<value>); the home-folder guard still refuses every drive root.`
+- Other platforms use `Could not resolve the home folder (HOME=<value>); the home-folder guard checked filesystem roots only.`
+
 | Finding code | Severity and confidence | Exact message |
 |---|---|---|
 | `project-root-refused` | High, confirmed | `This folder is too broad to audit. Name the project folder itself.` |

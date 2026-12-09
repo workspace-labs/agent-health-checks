@@ -135,9 +135,12 @@ test("R13 no home lookup still permits a normal scan and protects the filesystem
   t.mock.method(os, "userInfo", () => ({ homedir: missing }));
   const report = auditProject({ path: root });
   assert.equal(report.status, "Healthy");
+  const expectedPolicy = process.platform === "win32"
+    ? "still refuses every drive root"
+    : "checked filesystem roots only";
   assert.deepEqual(report.notices.find(item => item.code === "home-not-resolved"), {
     code: "home-not-resolved", actionable: false,
-    message: `Could not resolve the home folder (HOME=${missing}); the home-folder guard checked filesystem roots only.`,
+    message: `Could not resolve the home folder (HOME=${missing}); the home-folder guard ${expectedPolicy}.`,
   });
   t.mock.method(fs, "readdirSync", () => { assert.fail("filesystem root was listed"); });
   assert.equal(auditProject({ path: path.parse(root).root }).findings[0]?.code, "project-root-refused");
