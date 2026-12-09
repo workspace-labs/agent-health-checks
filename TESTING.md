@@ -19,6 +19,18 @@ Windows skipped 24 tests per job, up from 23 in 0.14.0. The new skip is `R12 mac
 
 On Apple silicon macOS 27.2.1, `node --test --test-reporter=tap` passed all 1,191 tests with zero failures or skips on each of Node 20.20.2, 22.23.1, 24.22.1 and 26.13.1.
 
+### GitHub Actions for 0.15.0
+
+All nine jobs passed on commit `83bcc9a`. Each cell shows **passed / skipped** out of 1,191 tests. [GitHub Actions run 48312023183](https://github.com/workspace-labs/agent-health-checks/actions/runs/48312023183)
+
+| System | Node 20 | Node 22 | Node 24 |
+|---|---:|---:|---:|
+| macOS | 1,191 / 0 | 1,191 / 0 | 1,191 / 0 |
+| Ubuntu Linux | 1,189 / 2 | 1,189 / 2 | 1,189 / 2 |
+| Windows | 1,167 / 24 | 1,167 / 24 | 1,167 / 24 |
+
+Ubuntu skipped one more test than for 0.14.0, and Windows one more. In both cases it is `R12 macOS backing volume and home aliases are refused before listing`, which runs only on macOS. Ubuntu's other skip is the letter-case home test on a case-sensitive volume, as before. All three Windows jobs passed the README PowerShell installation check.
+
 ## Project Checker Round 2 · Fix Round 2 · 0.15.0 · 2026-12-09
 
 The H1 fixed-clock test on `f99a741` failed at the status assertion with Watch where it expected Unavailable. Listing had stopped before reaching `src/`. The collector read three root metadata files and zero sources finished both passes. The fixed test passes, including its Watch control for a source-free project whose listing finished and whose reads later hit the time bound.
