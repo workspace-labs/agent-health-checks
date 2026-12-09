@@ -2,9 +2,9 @@
 
 ## [0.15.0] - 2026-12-09
 
-- Project Checker adds `scan` to the report contract. A stopped scan says Incomplete, names every bound that stopped it, keeps proven findings and lists discovered runtime sources it could not fully judge. A CPU or wall stop before any file was judged gives Unavailable and exit 1.
+- Project Checker adds `scan` to the report contract. A stopped scan says Incomplete, names each stopping bound with its numeric limit, keeps proven findings and lists discovered runtime sources it could not fully judge. In a project with eligible runtime source, a CPU or wall stop gives Unavailable and exit 1 when none of that source finished both rule passes and the verdict would otherwise be Watch or Healthy. Findings that give Needs attention keep that status and exit 2.
 - File slots and text bytes go to the root `package.json` first, then runtime source at the project root, under the root `src/` and elsewhere, with path order within each group. Other package and manifest files follow, then everything else. Directory listing uses at most half the processing budget.
-- The time limit uses the checker's own CPU time. The wall-clock ceiling is checked between disk calls. A single disk call that hangs cannot be cut short. Bounded scans can give different results across runs and always identify themselves as incomplete. The collection order can change fingerprints and finding IDs for bounded scans.
+- The time limit uses the checker's own CPU time. Processing time varies much less than wall time, and a scan near the bound can still stop under heavy load. The wall-clock ceiling is checked between disk calls. A single disk call that hangs cannot be cut short. Bounded scans can give different results across runs and always identify themselves as incomplete. The collection order can change fingerprints and finding IDs for bounded scans.
 - Binary sniffing keeps the 8,000-byte window for extensionless files and the 8,192-byte window for files with an extension. Binary bytes no longer consume the text budget. Added media and compiled-file extensions and other detected binaries now contribute size markers, which can change fingerprints and finding IDs.
 - Build patterns use bounded matching. Unsupported patterns cannot establish what gets packaged. Import scanning checks the deadline inside each source and retains literal imports after comments.
 - Both checkers ship a local CommonJS marker for use under an ES-module parent. The Project Checker keeps its verdict exit code if a stdout reader closes early.
@@ -12,6 +12,8 @@
 - The home guard compares directory device and inode, including backing-volume aliases. A missing home setting falls back to account information. On Windows the resolved home drive is refused and other drive roots are accepted. If home cannot be resolved, the notice explains that every drive root is still refused.
 - The checker applies at most 1,000 rule lines per ignore file. It discloses skipped lines and leaves paths visible when omitted rules might re-include them.
 - Terminal output quotes project values, escapes hidden characters and shortens long lines. JSON findings and their IDs keep the original wording. The guide and README identify the agent as the enforcer of the trusted-copy rule.
+- Reading reserves the final quarter of the CPU budget for judgment after collecting a runtime source. Both code passes judge source in collection priority order. The existing entry-folder preference still selects capped import findings.
+- CPU samples are reused for two milliseconds between polls. The wall deadline uses a monotonic clock.
 
 ## [0.14.0] - 2026-12-09
 

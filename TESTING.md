@@ -11,6 +11,34 @@ node --test
 
 Run from the repository root. The suite uses Node’s built-in test runner and creates its fixtures in the system temporary directory. See the dated runs below for the exact versions tested.
 
+## Project Checker Round 2 · Fix Round 1 · 0.15.0 · 2026-12-09
+
+On the exact `10ff788` baseline, 12 of the 13 new tests failed and the complete-report control passed. G1 failed once, G2 and G3 twice each, G4 five times and G5 twice. The fixed matrix ran `node --test --test-reporter=tap` on Apple silicon macOS 27.2.1.
+
+| Node | Tests | Passed | Failed | Skipped |
+|---|---:|---:|---:|---:|
+| 20.20.2 | 1,190 | 1,190 | 0 | 0 |
+| 22.23.1 | 1,190 | 1,190 | 0 | 0 |
+| 24.22.1 | 1,190 | 1,190 | 0 | 0 |
+| 26.13.1 | 1,190 | 1,190 | 0 | 0 |
+
+The exact 2,301-source fixture ran five times without workers and 16 times in parallel with ten CPU workers on each revision. All 42 runs finished with Needs attention and exit 2, examined 2,301 sources and proved the `src/main.js` broken import. The earlier Watch result came from a busier review session. The ten workers were reaped after each batch.
+
+On the same fixture, a separate Node 26.13.1 run used CPU limits of 10, 75 and 225 ms. Traces identified the first stop in listing, reading and post-read judgment, respectively. Each baseline CLI result was Watch/0 with zero examined sources and no proof of the `src/main.js` import. The fix's ordinary CLI runs at 75 and 225 ms retained the import and showed Needs attention/2 with the numeric Incomplete line. The 10 ms repetitions showed both permitted outcomes. When no source could be judged and no import could be proved, they showed Unavailable/1 with the before-judgment diagnostic. When judgment proved the import within the remaining budget, they showed Needs attention/2 and Incomplete. Every forced run named the `time` bound.
+
+Serial Node 26.13.1 performance runs used `--max-duration-ms 100000` so the scan could do its full bounded work. The CPU values are medians and the clock shares are from separate CPU profiles.
+
+| Revision | Fixture | CPU ms | Clock share |
+|---|---|---:|---:|
+| 0.14.0 | Fix-round fixture | 846.91 | 1.18% |
+| `10ff788` | Fix-round fixture | 999.71 | 17.64% |
+| Fix | Fix-round fixture | 477.92 | 0.67% |
+| 0.14.0 | LIM-1 | 1,744.92 | 0.52% |
+| `10ff788` | LIM-1 | 1,816.70 | 7.55% |
+| Fix | LIM-1 | 1,678.24 | 0.44% |
+
+The seven consecutive read-only project pairs preserved status, exit, findings and IDs, notices, scan details, summaries, digests, counts and stack. Verification was local to macOS. Hosted CI and native Windows and Linux runs were outside this matrix.
+
 ## Project Checker Round 2 · 0.15.0 · 2026-12-09
 
 Tests ran on Apple silicon macOS 27.2.1 using `node --test --test-reporter=tap`. Each local run had an outer 30-minute watchdog. CI also caps each job at 30 minutes. Node 20 and 22 can occasionally leave their test runner spinning at full CPU. The runner itself causes that stall.

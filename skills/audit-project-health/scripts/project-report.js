@@ -1,5 +1,7 @@
 "use strict";
 
+const { boundLabels } = require("./project-budget");
+
 // Escape individual output lines before adding the renderer's own line breaks.
 function terminalText(text) {
   const visible = text.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\ufe00-\ufe0f\ufeff\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu, ch => {
@@ -113,11 +115,13 @@ function terminalField(item, field) {
 }
 
 function humanReport(report) {
+  const stoppedBy = report.scan?.stoppedBy;
+  const labels = stoppedBy?.length ? boundLabels(report.limits) : null;
   const lines = [
     `Project Checker — ${report.projectName}`,
     `${report.status} · ${report.stack.join(" / ")} · ${report.fileCount} files · ${report.durationMs}ms`,
-    ...(report.scan?.stoppedBy.length ? [
-      `Incomplete: stopped at ${report.scan.stoppedBy.join(" and ")}. The rest was not checked.`,
+    ...(labels ? [
+      `Incomplete: stopped at ${stoppedBy.map(bound => labels[bound] ?? bound).join(" and ")}. The rest was not checked.`,
     ] : []),
     `Confirmed ${report.summary.confirmed} · Likely ${report.summary.likely} · Recommendations ${report.summary.recommendation}`,
     "",

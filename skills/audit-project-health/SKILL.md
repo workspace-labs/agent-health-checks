@@ -33,7 +33,8 @@ Use terminal output for a person and JSON for an agent. Redirect large JSON outp
 - **Healthy** means the checker finished with zero findings. **Watch** means there are findings to review and none meet the attention threshold. Both exit 0. Standalone help and version also exit 0.
 - **Needs attention** means at least one finding is confirmed or ranked high or critical. It exits 2.
 - **Unavailable** means the checker could not inspect the requested project. It exits 1. Read the diagnostic and retry with a readable project folder. Invalid arguments also exit 1.
-- A stopped scan prints Incomplete and names every bound that stopped it. It keeps verified findings. A CPU or wall stop before any file was judged gives Unavailable and exit 1. Report the bounds and skipped material. Choose a narrower folder or adjust the relevant limit before drawing conclusions about unread files.
+- Processing time varies much less than wall time. Heavy load can still change processing time, and a scan near the bound can stop on a very busy machine. A stopped scan prints Incomplete, names every bound and keeps every finding it proved. Report the bounds and skipped material. Choose a narrower folder or adjust the relevant limit before drawing conclusions about unread files.
+- A CPU or wall stop gives Unavailable and exit 1 when a project has eligible runtime source, none of it finished both passes, and the verdict would otherwise be Watch or Healthy. In projects without eligible runtime source, the checker can use its completed project checks. A proved finding that gives Needs attention keeps that verdict and exit 2.
 
 Severity estimates impact. **Low** flags a smaller improvement, **medium** a material risk or gap, **high** a serious issue, and **critical** is the highest supported rank, reserved for the most severe impact. Current rules emit low, medium and high.
 

@@ -398,7 +398,7 @@ function auditProject(options = {}) {
     return unavailable(error.message, "project-unavailable", error.code ? quoteProjectValue(error.message) : error.message);
   }
 
-  const collected = collectProject(root, limits, rootEntries, started, options.profile, budget);
+  const collected = collectProject(root, limits, rootEntries, started, options.profile, budget, true);
   if (home.notice) collected.notices.push(home.notice);
   // This notice is emitted from the final budget state after the rules pass.
   const collectionLimit = collected.notices.findIndex(item => item.code === "scan-limit");
@@ -508,71 +508,169 @@ function auditProject(options = {}) {
     });
   }
 
-  const runtimeSourceFiles = [];
-  const bundledFiles = new Set();
-  for (const file of collected.files) {
-    if (timeExpired()) break;
-    if (file.binary || file.skipped || !isRuntimeSource(file.rel, options.profile)) continue;
-    const bundled = isBundledSource(file, timeExpired);
-    if (bundled === null) break;
-    if (bundled) bundledFiles.add(file.rel);
-    else runtimeSourceFiles.push(file);
-  }
-  collected.notices.push(...bundledSourceNotices([...bundledFiles]));
-  const importExaminedSources = new Set();
-  const examinedSources = new Set();
-  const importsAwaitingOutput = new Map();
   const importLimit = 24;
-  let brokenImports = 0;
-  importFiles: for (const file of importCheckOrder(runtimeSourceFiles, pkg)) {
-    if (timeExpired()) break;
+  const checkedImports = new Map();
+  const checkedRules = new Set();
+  const bundledFiles = new Set();
+  const rootSources = [];
+  const srcSources = [];
+  const remainingSources = [];
+  for (const file of collected.files) {
+    if (file.binary || file.skipped || !isRuntimeSource(file.rel, options.profile)) continue;
+    if (!file.rel.includes("/")) rootSources.push(file);
+    else if (file.rel.startsWith("src/")) srcSources.push(file);
+    else remainingSources.push(file);
+  }
+
+  function checkImports(file) {
     const literals = [...relativeImportLiterals(file.text, file.rel, timeExpired)];
+    const entries = [];
     if (timeExpired()) {
       missingAfterCheck(null, format => `Relative imports in ${format(file.rel)}`, collected);
-      break;
+      return { entries, complete: false };
     }
     const reportedThrough = new Map();
+    const paths = new Map();
+    const targets = new Map();
+    let broken = 0;
     for (const { index, spec, spelling, optional, reanchored } of literals) {
-      if (timeExpired()) break importFiles;
-      const base = importDiskPath(file, spec);
+      if (timeExpired()) return { entries, complete: false };
+      if (!paths.has(spec)) paths.set(spec, importDiskPath(file, spec));
+      const base = paths.get(spec);
       if (index < (reportedThrough.get(base) ?? 0)) continue;
-      const resolved = reanchored ? null : resolveRelativeImport(file, base);
+      let resolved = null;
+      if (!reanchored) {
+        if (!targets.has(base)) targets.set(base, resolveRelativeImport(file, base));
+        resolved = targets.get(base);
+      }
       if (resolved === null) {
         if (timeExpired()) missingAfterCheck(null, format => `Relative import ${format(spelling)} in ${format(file.rel)}`, collected);
-        collected.notices.push(withProjectText({ code: "import-not-checked", actionable: false }, format => ({
+        entries.push({ notice: withProjectText({ code: "import-not-checked", actionable: false }, format => ({
           message: `Could not check relative import ${format(spelling)} in ${format(file.rel)}.`,
-        })));
-        continue;
+        })) });
+      } else if (typeof resolved === "string") {
+        entries.push({ output: resolved, index });
+      } else if (resolved === false && optional) {
+        entries.push({ notice: withProjectText({ code: "import-optional-absent", actionable: false }, format => ({
+          message: `Optional import ${format(spelling)} in ${format(file.rel)} is absent (guarded load).`,
+        })) });
+      } else if (resolved === false) {
+        // Keep the first omitted finding as evidence that the public cap was reached.
+        if (broken++ === importLimit) {
+          entries.push({ overflow: true });
+          return { entries, complete: false };
+        }
+        const lineEnd = file.text.indexOf("\n", index);
+        reportedThrough.set(base, lineEnd < 0 ? file.text.length : lineEnd);
+        entries.push({ finding: withProjectText({
+          code: "broken-relative-import", category: "bug", severity: "high", confidence: "confirmed",
+          file: file.rel, line: lineAt(file.text, index),
+          impact: "The importing module may fail to build or load.",
+          verify: "Resolve the import with the project compiler and confirm filename case on disk.",
+          recommendation: "Correct the import path or restore the missing module without changing unrelated imports.",
+        }, format => ({ message: `Relative import does not resolve: ${format(spelling)}` })) });
       }
-      if (resolved === true) continue;
-      if (typeof resolved === "string") {
-        const output = importsAwaitingOutput.get(resolved);
-        if (output) output.count++;
-        else importsAwaitingOutput.set(resolved, { count: 1, file: file.rel, line: lineAt(file.text, index) });
-        continue;
-      }
-      if (optional) {
-        collected.notices.push(withProjectText({
-          code: "import-optional-absent", actionable: false,
-        }, format => ({ message: `Optional import ${format(spelling)} in ${format(file.rel)} is absent (guarded load).` })));
-        continue;
-      }
-      if (brokenImports === importLimit) {
-        collected.notices.push({ code: "broken-import-limit", actionable: false, message: `Showing ${importLimit} broken relative imports. More exist.` });
-        break importFiles;
-      }
-      brokenImports++;
-      const lineEnd = file.text.indexOf("\n", index);
-      reportedThrough.set(base, lineEnd < 0 ? file.text.length : lineEnd);
-      add(withProjectText({
-        code: "broken-relative-import", category: "bug", severity: "high", confidence: "confirmed",
-        file: file.rel, line: lineAt(file.text, index),
-        impact: "The importing module may fail to build or load.",
-        verify: "Resolve the import with the project compiler and confirm filename case on disk.",
-        recommendation: "Correct the import path or restore the missing module without changing unrelated imports.",
-      }, format => ({ message: `Relative import does not resolve: ${format(spelling)}` })));
     }
-    if (!timeExpired()) importExaminedSources.add(file.rel);
+    return { entries, complete: !timeExpired() };
+  }
+
+  let todoCount = 0;
+  let todoEvidence = null;
+  let debugCount = 0;
+  let debugEvidence = null;
+  let emptyCatchCount = 0;
+  let emptyCatchEvidence = null;
+  let dynamicExecCount = 0;
+  let dynamicExecEvidence = null;
+  let toolingLogs = 0;
+  const electronDependency = pkg?.dependencies?.electron || pkg?.devDependencies?.electron;
+  const isElectron = stack.includes("Electron");
+  const cliFiles = timeExpired() ? new Set() : declaredCliFiles(pkg);
+  function isEarlierEvidence(current, file) {
+    return !current || compareNames(file.rel, current.file) < 0;
+  }
+
+  function checkSourceRules(file) {
+    if (timeExpired()) return false;
+    const source = maskJsxForCodeRules(file.text, file.rel, timeExpired);
+    if (source === null) return false;
+    const evidence = executableEvidence(source, isElectron, timeExpired, file.rel);
+    if (!evidence || timeExpired()) return false;
+    // Only prove that a tool is unpackaged while its declared file rules can be checked.
+    const toolOutput = Boolean(electronDependency && file.rel.startsWith("scripts/") &&
+      normalizeDeclaredPath(pkg.main) !== file.rel && excludedByExplicitBuildFiles(file.rel, pkg, timeExpired));
+    if (timeExpired()) return false;
+    for (const [key, index] of evidence.settings) {
+      const [, code, message, impact, recommendation] = electronRules.get(key);
+      add({ code, category: "security", severity: "high", confidence: "likely", message, file: file.rel,
+        line: lineAt(file.text, index), impact, verify: "Inspect the effective BrowserWindow webPreferences at runtime.", recommendation });
+    }
+    const todo = source.match(/\b(?:TODO|FIXME)\b/g);
+    if (todo && todo.length) { todoCount += todo.length; if (isEarlierEvidence(todoEvidence, file)) todoEvidence = { file: file.rel, line: lineAt(file.text, source.search(/\b(?:TODO|FIXME)\b/)) }; }
+    if (toolOutput) toolingLogs += (source.match(/\bconsole\.log\b/g) || []).length;
+    const debug = evidence.debug;
+    let firstDebug = debug[0];
+    if (!toolOutput && !isExplicitNodeCli(source) && !evidence.mainGuard && !cliFiles.has(file.rel)) {
+      for (const match of source.matchAll(/\bconsole\.log\b/g)) {
+        debug.push(match.index);
+        if (firstDebug === undefined || match.index < firstDebug) firstDebug = match.index;
+      }
+    }
+    if (debug.length) { debugCount += debug.length; if (isEarlierEvidence(debugEvidence, file)) debugEvidence = { file: file.rel, line: lineAt(file.text, firstDebug) }; }
+    const emptyCatch = source.match(/catch\s*(?:\([^()]*\)\s*)?\{\s*\}/g);
+    if (emptyCatch && emptyCatch.length) { emptyCatchCount += emptyCatch.length; if (isEarlierEvidence(emptyCatchEvidence, file)) emptyCatchEvidence = { file: file.rel, line: lineAt(file.text, source.search(/catch\s*(?:\([^()]*\)\s*)?\{\s*\}/)) }; }
+    if (evidence.dynamic.length) {
+      dynamicExecCount += evidence.dynamic.length;
+      if (isEarlierEvidence(dynamicExecEvidence, file)) dynamicExecEvidence = { file: file.rel, line: lineAt(file.text, evidence.dynamic[0]) };
+    }
+    return !timeExpired();
+  }
+
+  let anySourceJudged = false;
+  for (const file of [...rootSources, ...srcSources, ...remainingSources]) {
+    if (timeExpired()) break;
+    const bundled = isBundledSource(file, timeExpired);
+    if (bundled === null) break;
+    if (bundled) {
+      bundledFiles.add(file.rel);
+      continue;
+    }
+    const imports = checkImports(file);
+    checkedImports.set(file, imports);
+    if (checkSourceRules(file)) {
+      checkedRules.add(file.rel);
+      if (imports.complete) anySourceJudged = true;
+    }
+  }
+  collected.notices.push(...bundledSourceNotices([...bundledFiles].sort(compareNames)));
+
+  const importsAwaitingOutput = new Map();
+  const importExaminedSources = new Set();
+  const examinedSources = new Set();
+  let brokenImports = 0;
+  const publicationOrder = [...checkedImports.keys()].sort((a, b) => compareNames(a.rel, b.rel));
+  // Select capped findings in Round 1 order even though source is judged in read order.
+  publishImports: for (const file of importCheckOrder(publicationOrder, pkg)) {
+    const { entries, complete } = checkedImports.get(file);
+    for (const { finding, notice, output, index, overflow } of entries) {
+      if (overflow || (finding && brokenImports === importLimit)) {
+        collected.notices.push({ code: "broken-import-limit", actionable: false, message: `Showing ${importLimit} broken relative imports. More exist.` });
+        break publishImports;
+      }
+      if (finding) {
+        brokenImports++;
+        add(finding);
+      } else if (notice) collected.notices.push(notice);
+      else {
+        const entry = importsAwaitingOutput.get(output);
+        if (entry) entry.count++;
+        else importsAwaitingOutput.set(output, { count: 1, file: file.rel, line: lineAt(file.text, index) });
+      }
+    }
+    if (complete) {
+      importExaminedSources.add(file.rel);
+      if (checkedRules.has(file.rel)) examinedSources.add(file.rel);
+    }
   }
   for (const [folder, { count, file, line }] of importsAwaitingOutput) {
     const imports = count === 1 ? "relative import points" : "relative imports point";
@@ -663,53 +761,6 @@ function auditProject(options = {}) {
     message: `${oversized.length} project file${oversized.length === 1 ? " exceeds" : "s exceed"} 1 MiB; largest is ${format(oversized[0].rel)}.`,
   })));
 
-  let todoCount = 0;
-  let todoEvidence = null;
-  let debugCount = 0;
-  let debugEvidence = null;
-  let emptyCatchCount = 0;
-  let emptyCatchEvidence = null;
-  let dynamicExecCount = 0;
-  let dynamicExecEvidence = null;
-  let toolingLogs = 0;
-  const electronDependency = pkg?.dependencies?.electron || pkg?.devDependencies?.electron;
-  const isElectron = stack.includes("Electron");
-  const cliFiles = timeExpired() ? new Set() : declaredCliFiles(pkg);
-  for (const file of runtimeSourceFiles) {
-    if (timeExpired()) break;
-    const source = maskJsxForCodeRules(file.text, file.rel, timeExpired);
-    if (source === null) break;
-    const evidence = executableEvidence(source, isElectron, timeExpired, file.rel);
-    if (!evidence || timeExpired()) break;
-    // Only prove that a tool is unpackaged while its declared file rules can be checked.
-    const toolOutput = Boolean(electronDependency && file.rel.startsWith("scripts/") &&
-      normalizeDeclaredPath(pkg.main) !== file.rel && excludedByExplicitBuildFiles(file.rel, pkg, timeExpired));
-    if (timeExpired()) break;
-    for (const [key, index] of evidence.settings) {
-      const [, code, message, impact, recommendation] = electronRules.get(key);
-      add({ code, category: "security", severity: "high", confidence: "likely", message, file: file.rel,
-        line: lineAt(file.text, index), impact, verify: "Inspect the effective BrowserWindow webPreferences at runtime.", recommendation });
-    }
-    const todo = source.match(/\b(?:TODO|FIXME)\b/g);
-    if (todo && todo.length) { todoCount += todo.length; if (!todoEvidence) todoEvidence = { file: file.rel, line: lineAt(file.text, source.search(/\b(?:TODO|FIXME)\b/)) }; }
-    if (toolOutput) toolingLogs += (source.match(/\bconsole\.log\b/g) || []).length;
-    const debug = evidence.debug;
-    let firstDebug = debug[0];
-    if (!toolOutput && !isExplicitNodeCli(source) && !evidence.mainGuard && !cliFiles.has(file.rel)) {
-      for (const match of source.matchAll(/\bconsole\.log\b/g)) {
-        debug.push(match.index);
-        if (firstDebug === undefined || match.index < firstDebug) firstDebug = match.index;
-      }
-    }
-    if (debug.length) { debugCount += debug.length; if (!debugEvidence) debugEvidence = { file: file.rel, line: lineAt(file.text, firstDebug) }; }
-    const emptyCatch = source.match(/catch\s*(?:\([^()]*\)\s*)?\{\s*\}/g);
-    if (emptyCatch && emptyCatch.length) { emptyCatchCount += emptyCatch.length; if (!emptyCatchEvidence) emptyCatchEvidence = { file: file.rel, line: lineAt(file.text, source.search(/catch\s*(?:\([^()]*\)\s*)?\{\s*\}/)) }; }
-    if (evidence.dynamic.length) {
-      dynamicExecCount += evidence.dynamic.length;
-      if (!dynamicExecEvidence) dynamicExecEvidence = { file: file.rel, line: lineAt(file.text, evidence.dynamic[0]) };
-    }
-    if (importExaminedSources.has(file.rel) && !timeExpired()) examinedSources.add(file.rel);
-  }
   if (toolingLogs) collected.notices.push({
     code: "tooling-console-output", actionable: false, classification: "unpackaged-tool-output",
     message: `${toolingLogs} console.log occurrences belong to scripts excluded by the explicit Electron package files; executable debugger and other source checks still apply.`,
@@ -752,7 +803,10 @@ function auditProject(options = {}) {
   const judgedFile = examinedSources.size || importExaminedSources.size || packageFile ||
     rawFindings.some(f => f.code !== "source-not-read" && f.code !== "code-not-examined" && f.code !== "missing-readme") ||
     collected.files.some(file => !file.skipped && !file.binary && !isRuntimeSource(file.rel, options.profile));
-  const stoppedBeforeJudgment = !judgedFile && scan.stoppedBy.some(bound => bound === "time" || bound === "wall");
+  const sourceFound = anySourceJudged || unjudgedSources.length > 0;
+  const nothingJudged = sourceFound ? !anySourceJudged : !judgedFile;
+  const timeStopped = scan.stoppedBy.some(bound => bound === "time" || bound === "wall");
+  const stoppedBeforeJudgment = timeStopped && nothingJudged && verdict.statusKey !== "attention";
   if (stoppedBeforeJudgment) collected.notices.push({
     code: "project-unavailable", actionable: false,
     message: "Stopped before any file was judged. Run again on a quieter machine or with a higher --max-duration-ms.",

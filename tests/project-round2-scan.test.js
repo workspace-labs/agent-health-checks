@@ -20,10 +20,18 @@ function project(t, files) {
 
 function fixedClock(t) {
   let elapsed = 0;
+  let monotone = 0;
   let cpu = 0;
   t.mock.method(Date, "now", () => 1000 + elapsed);
+  t.mock.method(performance, "now", () => monotone);
   t.mock.method(process, "cpuUsage", () => ({ user: cpu * 600, system: cpu * 400 }));
-  return { advance(processing, wall) { cpu += processing; elapsed += wall; } };
+  return {
+    advance(processing, wall) {
+      cpu += processing;
+      elapsed += wall;
+      monotone += Math.max(2, wall);
+    },
+  };
 }
 
 function afterRead(t, callback) {
@@ -51,7 +59,8 @@ test("R1 OUT-1 and REAL-7 keep a proven import and name both bounds once", t => 
   const stops = report.findings.filter(item => item.code === "scan-limit");
   assert.equal(stops.length, 1);
   assert.match(stops[0].message, /2-file.*60-byte/);
-  assert.equal(humanReport(report).split("\n")[2], "Incomplete: stopped at files and bytes. The rest was not checked.");
+  assert.equal(humanReport(report).split("\n")[2],
+    "Incomplete: stopped at the 2-file bound and the 60-byte text bound. The rest was not checked.");
 });
 
 test("R1 LIM-5 a wall stop before judgment is unavailable", t => {

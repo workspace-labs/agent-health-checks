@@ -83,6 +83,7 @@ test("a deadline after one source read names the remaining inventoried source", 
   const read = fs.readSync;
   let now = 1000;
   t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   t.mock.method(process, "cpuUsage", () => ({ user: now * 1000, system: 0 }));
   t.mock.method(fs, "readSync", (...args) => {
     const count = read(...args);
@@ -98,6 +99,7 @@ test("the root listing retains known unread source names when the deadline expir
   const list = fs.readdirSync;
   let now = 1000;
   t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   t.mock.method(process, "cpuUsage", () => ({ user: now * 1000, system: 0 }));
   t.mock.method(fs, "readdirSync", (...args) => {
     const entries = list(...args);
@@ -133,6 +135,7 @@ test("the collector checks the deadline after inspecting an open file and before
   const stat = fs.fstatSync;
   let now = 1000;
   t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   t.mock.method(process, "cpuUsage", () => ({ user: now * 1000, system: 0 }));
   t.mock.method(fs, "fstatSync", (...args) => {
     const result = stat(...args);

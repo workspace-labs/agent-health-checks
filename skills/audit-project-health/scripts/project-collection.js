@@ -124,7 +124,7 @@ function shouldSkipFolder(name, profile) {
   return SKIP_DIRS.has(name) || (profile === "workspace" && (name === ".pipeline" || WORKSPACE_ARTIFACT_DIRS.has(name)));
 }
 
-function collectProject(root, limits, rootEntries, started, profile, budget = scanBudget(limits, started)) {
+function collectProject(root, limits, rootEntries, started, profile, budget = scanBudget(limits, started), reserveForRules = false) {
   const files = [];
   const pending = [];
   const unread = new Set();
@@ -324,10 +324,19 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
     code: "file-not-checked", actionable: false,
     message: "Directory listing stopped early. Only files found so far could be checked.",
   });
-  pending.sort((a, b) => priority(a) - priority(b) || compareNames(a.rel, b.rel));
+  for (const file of pending) file.rank = priority(file);
+  pending.sort((a, b) => a.rank - b.rank || compareNames(a.rel, b.rel));
   if (pending.length > limits.maxFiles) budget.stop("files");
   let textFull = false;
-  for (let index = 0; index < pending.length && !timeExpired(); index++) {
+  let hasSourceToJudge = false;
+  let reservedCutoff = false;
+  function readExpired() {
+    if (!reserveForRules || !hasSourceToJudge) return timeExpired();
+    if (!budget.expired(0.75)) return false;
+    if (!timeExpired()) reservedCutoff = true;
+    return true;
+  }
+  for (let index = 0; index < pending.length && !readExpired(); index++) {
     const { rel, absolute, ext, protectedFile, link } = pending[index];
     const admitted = index < limits.maxFiles;
     if (!admitted && !link) continue;
@@ -351,13 +360,13 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
       incompleteDirectories.add(path.posix.dirname(rel));
       continue;
     }
-    if (timeExpired()) break;
+    if (readExpired()) break;
     const language = OTHER_LANGUAGES.get(ext);
     if (!textFull && language) otherLanguages.add(language);
     if (protectedFile) {
       // A name independently protected as .env.* stays unopened.
       const keyDocument = !textFull && /\.key$/i.test(rel) && !/(?:^|\/)\.env\./i.test(rel) &&
-        hasZipSignature(absolute, stat, timeExpired);
+        hasZipSignature(absolute, stat, readExpired);
       if (keyDocument) notices.push(withProjectText({
         code: "zip-key-document", actionable: false,
       }, format => ({ message: `Skipped ${format(rel)}: ZIP-format .key document.` })));
@@ -376,12 +385,12 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
     let charged = 0;
     try {
       if (fs.realpathSync(absolute) !== absolute) throw new Error("File changed");
-      if (timeExpired()) break;
+      if (readExpired()) break;
       fd = fs.openSync(absolute, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-      if (timeExpired()) break;
+      if (readExpired()) break;
       const opened = fs.fstatSync(fd);
       if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) throw new Error("File changed");
-      if (timeExpired()) break;
+      if (readExpired()) break;
 
       const size = opened.size;
       const oversized = size > limits.maxFileBytes;
@@ -389,7 +398,7 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
       const prefixSize = Math.min(size, ext ? 8192 : 8000);
       const prefix = Buffer.alloc(prefixSize);
       let offset = 0;
-      while (offset < prefix.length && !timeExpired()) {
+      while (offset < prefix.length && !readExpired()) {
         const count = fs.readSync(fd, prefix, offset, prefix.length - offset, offset);
         if (count === 0) throw new Error("File changed");
         offset += count;
@@ -424,7 +433,7 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
       charged = offset;
       const buffer = size === prefix.length ? prefix : Buffer.alloc(size);
       if (buffer !== prefix) prefix.copy(buffer, 0, 0, offset);
-      while (offset < size && !timeExpired()) {
+      while (offset < size && !readExpired()) {
         const count = fs.readSync(fd, buffer, offset, size - offset, offset);
         if (count === 0) throw new Error("File changed");
         offset += count;
@@ -433,11 +442,12 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
       if (offset !== size) break;
       // If the last byte met the deadline record exactly that read. No re-stat
       // may start after expiry; otherwise verify that the file is still stable.
-      if (!timeExpired() && fs.fstatSync(fd).size !== size) throw new Error("File changed");
+      if (!readExpired() && fs.fstatSync(fd).size !== size) throw new Error("File changed");
       unread.delete(rel);
       const entry = { rel, absolute, size, binary: false, skipped: false, text: buffer.toString("utf8"), digest: hash(buffer) };
       if (path.basename(rel) === "package.json") entry.packageProblem = packageReadProblem(buffer);
       files.push(entry);
+      if (pending[index].rank > 0 && pending[index].rank < 4) hasSourceToJudge = true;
     } catch (error) {
       if (unread.delete(rel)) failedSources.add(rel);
       if (rel === "package.json") packageReadError = ["EACCES", "EPERM"].includes(error?.code) ? "access was denied" : "the file read failed";
@@ -447,6 +457,10 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
       if (fd !== undefined) fs.closeSync(fd);
     }
   }
+  if (reservedCutoff) notices.push({
+    code: "file-not-checked", actionable: false,
+    message: "File reading stopped early to leave processing time for the source checks.",
+  });
   if (nestedPackages.length) {
     nestedPackages.sort();
     notices.push(withProjectText({ code: "nested-packages-not-judged", actionable: false }, format => ({

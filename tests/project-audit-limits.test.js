@@ -23,6 +23,7 @@ function project(t, files) {
 function clockOnListing(t, directory, delay) {
   let clock = 1000;
   t.mock.method(Date, "now", () => clock);
+  t.mock.method(performance, "now", () => clock);
   t.mock.method(process, "cpuUsage", () => ({ user: clock * 1000, system: 0 }));
   const read = fs.readdirSync;
   t.mock.method(fs, "readdirSync", (dir, ...args) => {
@@ -115,6 +116,7 @@ test("a deadline reached while preparing finding IDs keeps proven absences and p
   let clock = 1000;
   const stringify = JSON.stringify;
   t.mock.method(Date, "now", () => clock);
+  t.mock.method(performance, "now", () => clock);
   t.mock.method(process, "cpuUsage", () => ({ user: clock * 1000, system: 0 }));
   t.mock.method(JSON, "stringify", (value, ...rest) => {
     if (value?.reportDigest && value.code === "missing-test-script") clock = 1075;
@@ -158,6 +160,7 @@ test("a metadata probe stops before the next disk read after its deadline", t =>
   let clock = 1000;
   const afterExpiry = [];
   t.mock.method(Date, "now", () => clock);
+  t.mock.method(performance, "now", () => clock);
   t.mock.method(process, "cpuUsage", () => ({ user: clock * 1000, system: 0 }));
   t.mock.method(fs, "readdirSync", (dir, ...args) => {
     if (clock > 1050) afterExpiry.push(dir);

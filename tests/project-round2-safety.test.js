@@ -130,6 +130,7 @@ test("R8 a stop inside the import reader does not publish missing targets from t
   const source = "require('./proof-would-be-missing');\nrequire('./clock-trip');\n";
   fs.writeFileSync(path.join(root, "app.js"), source);
   let cpu = 0;
+  t.mock.method(performance, "now", () => cpu === 0 ? 0 : 2);
   t.mock.method(process, "cpuUsage", () => ({ user: cpu, system: 0 }));
   const slice = String.prototype.slice;
   t.mock.method(String.prototype, "slice", function (...args) {
