@@ -109,7 +109,7 @@ The report digest hashes the collected relative paths paired with their file dig
 
 Healthy and Watch exit 0. Needs attention exits 2. An inaccessible or refused folder prints an Unavailable report and exits 1. A scan stopped by a bound prints an Incomplete line under the status and names each stopping bound with its numeric limit. Every proved finding remains in the report. Findings that give Needs attention keep that status and exit 2, even when no runtime source finished both passes.
 
-A CPU or wall stop gives Unavailable and exit 1 when a project has eligible runtime source, none of it finished both rule passes, and the verdict would otherwise be Watch or Healthy. For a project without eligible runtime source, the same time stop gives Unavailable and exit 1 if it prevented any file from being judged and the verdict would otherwise be Watch or Healthy.
+A CPU or wall stop gives Unavailable and exit 1 when a project has eligible runtime source, none of it finished both rule passes, and the verdict would otherwise be Watch or Healthy. If no eligible runtime source was found, a CPU or wall stop still gives Unavailable and exit 1 when it cut the directory listing short or prevented any file from being judged, provided the verdict would otherwise be Watch or Healthy.
 
 Unknown options, missing values, invalid profiles and invalid limits produce a diagnostic and usage on stderr and exit 1. Repeating a value option exits 1 and prints a single diagnostic naming the option on stderr. A missing `--path` now exits 1 (previously 2). Standalone help and version exit 0.
 

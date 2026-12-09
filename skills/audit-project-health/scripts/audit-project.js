@@ -803,8 +803,8 @@ function auditProject(options = {}) {
   const judgedFile = examinedSources.size || importExaminedSources.size || packageFile ||
     rawFindings.some(f => f.code !== "source-not-read" && f.code !== "code-not-examined" && f.code !== "missing-readme") ||
     collected.files.some(file => !file.skipped && !file.binary && !isRuntimeSource(file.rel, options.profile));
-  const sourceFound = anySourceJudged || unjudgedSources.length > 0;
-  const nothingJudged = sourceFound ? !anySourceJudged : !judgedFile;
+  const runtimeJudgmentRequired = collected.listingCutShort || anySourceJudged || unjudgedSources.length > 0;
+  const nothingJudged = runtimeJudgmentRequired ? !anySourceJudged : !judgedFile;
   const timeStopped = scan.stoppedBy.some(bound => bound === "time" || bound === "wall");
   const stoppedBeforeJudgment = timeStopped && nothingJudged && verdict.statusKey !== "attention";
   if (stoppedBeforeJudgment) collected.notices.push({

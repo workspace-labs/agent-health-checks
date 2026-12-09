@@ -199,6 +199,43 @@ test("R3 processes known root files when the root listing uses half the CPU budg
   assert.equal(report.fileCount, 2);
 });
 
+test("H1 a listing cut short before any runtime source is found is unavailable", t => {
+  const metadata = {
+    "README.md": "# Example",
+    "package.json": '{"scripts":{"test":"node --test"}}',
+    "package-lock.json": "{}",
+  };
+  const root = project(t, { ...metadata, "src/main.js": "void 0;" });
+  const sourceFree = project(t, metadata);
+  const clock = fixedClock(t);
+  const list = fs.readdirSync;
+  t.mock.method(fs, "readdirSync", (directory, ...args) => {
+    const entries = list(directory, ...args);
+    if (directory === root) clock.advance(25, 1);
+    return entries;
+  });
+  const open = fs.openSync;
+  t.mock.method(fs, "openSync", (file, ...args) => {
+    const descriptor = open(file, ...args);
+    if (file === path.join(sourceFree, "package-lock.json")) clock.advance(50, 1);
+    return descriptor;
+  });
+
+  const limits = { maxDurationMs: 50 };
+  const control = auditProject({ path: sourceFree, limits });
+  assert.deepEqual(control.scan, { complete: false, stoppedBy: ["time"], unjudgedSources: [] });
+  assert.equal(control.statusKey, "watch");
+
+  const report = auditProject({ path: root, limits });
+  assert.deepEqual(report.scan, { complete: false, stoppedBy: ["time"], unjudgedSources: [] });
+  assert.equal(report.fileCount, 3);
+  const output = humanReport(report);
+  assert.match(output, /Directory listing stopped early\./);
+  assert.match(output, /Code rules examined 0 JavaScript\/TypeScript files/);
+  assert.equal(report.statusKey, "unavailable");
+  assert.match(output, /Stopped before any file was judged\./);
+});
+
 test("R4 names a listed but unreadable source in JSON", t => {
   const root = project(t, { "app.js": "require('./missing')" });
   fixedClock(t);

@@ -11,6 +11,32 @@ node --test
 
 Run from the repository root. The suite uses Node’s built-in test runner and creates its fixtures in the system temporary directory. See the dated runs below for the exact versions tested.
 
+## Project Checker Round 2 · Fix Round 2 · 0.15.0 · 2026-12-09
+
+The H1 fixed-clock test on `f99a741` failed at the status assertion with Watch where it expected Unavailable. Listing had stopped before reaching `src/`. The collector read three root metadata files and zero sources finished both passes. The fixed test passes, including its Watch control for a source-free project whose listing finished and whose reads later hit the time bound.
+
+Full `node --test --test-reporter=tap` results on Apple silicon macOS 27.2.1:
+
+| Node | Tests | Passed | Failed | Skipped |
+|---|---:|---:|---:|---:|
+| 20.20.2 | 1,191 | 1,191 | 0 | 0 |
+| 22.23.1 | 1,191 | 1,191 | 0 | 0 |
+| 24.22.1 | 1,191 | 1,191 | 0 | 0 |
+| 26.13.1 | 1,191 | 1,191 | 0 | 0 |
+
+The 2,301-source fixture ran with the real clock on Node 26.13.1. Each setting had 20 runs per revision, alternating which revision ran first. Each entry gives **status / exit / sources examined**, followed by the number of runs.
+
+| `--max-duration-ms` | `f99a741` | Fix |
+|---:|---|---|
+| 1 | Unavailable / 1 / 0 × 20 | Unavailable / 1 / 0 × 20 |
+| 2 | Unavailable / 1 / 0 × 20 | Unavailable / 1 / 0 × 20 |
+| 3 | Unavailable / 1 / 0 × 19, Watch / 0 / 0 × 1 | Unavailable / 1 / 0 × 20 |
+| 4 | Unavailable / 1 / 0 × 20 | Unavailable / 1 / 0 × 20 |
+| 5 | Unavailable / 1 / 0 × 20 | Unavailable / 1 / 0 × 20 |
+| 10 | Unavailable / 1 / 0 × 8, Needs attention / 2 / 0 × 6, Needs attention / 2 / 1 × 6 | Unavailable / 1 / 0 × 16, Needs attention / 2 / 0 × 1, Needs attention / 2 / 1 × 3 |
+
+The live cutoff varied with timing. At 3 ms, both revisions reached the H1 state of three files read, early listing stop and an empty `unjudgedSources` list. The baseline reported Watch. The fix reported Unavailable with “Stopped before any file was judged.” Every Needs attention result retained the proven broken import in `src/main.js`. This matrix covers local macOS runs.
+
 ## Project Checker Round 2 · Fix Round 1 · 0.15.0 · 2026-12-09
 
 On the exact `10ff788` baseline, 12 of the 13 new tests failed and the complete-report control passed. G1 failed once, G2 and G3 twice each, G4 five times and G5 twice. The fixed matrix ran `node --test --test-reporter=tap` on Apple silicon macOS 27.2.1.

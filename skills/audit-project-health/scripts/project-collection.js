@@ -497,7 +497,7 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
   const limitNotice = budget.notice();
   if (limitNotice) notices.push(limitNotice);
   return { files, notices, ignoreRules, unreadSources: [...unread].sort(), linkCount, otherLanguages,
-    limited: Boolean(limitNotice), failedSources, totalBytes, workerPaths, incompleteDirectories,
+    limited: Boolean(limitNotice), listingCutShort, failedSources, totalBytes, workerPaths, incompleteDirectories,
     packageReadError, durationMs: budget.duration() };
 }
 
