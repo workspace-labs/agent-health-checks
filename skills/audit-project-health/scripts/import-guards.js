@@ -1,0 +1,156 @@
+"use strict";
+
+const QUALIFIED_NAME = String.raw`[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*`;
+const LOAD_PREFIX = new RegExp(String.raw`(?:(?:return\s+)|(?:(?:const|let|var)\s+)?${QUALIFIED_NAME}\s*=\s*)?((?:\(\s*)*)(?:await\s+)?`, "y");
+const LOAD_MEMBER = /(?:\?\.|\.)\s*[A-Za-z_$][\w$]*/y;
+const EXISTS_SYNC = new RegExp(String.raw`(?:${QUALIFIED_NAME}\s*\.\s*)?existsSync\s*\(`, "y");
+const JOIN_FROM_FILE = /path\s*\.\s*join\s*\(\s*__dirname\s*,/y;
+const LINE_BREAK = /\r\n?|[\n\u2028\u2029]/g;
+
+function guardPrefix(source, start) {
+  LOAD_PREFIX.lastIndex = start;
+  const match = LOAD_PREFIX.exec(source);
+  return { start: LOAD_PREFIX.lastIndex, wraps: match[1].replace(/\s/g, "").length };
+}
+
+// Inspect only delimiters, quoted data and trivia near a candidate guard. An
+// unfamiliar expression does not supply evidence of an optional load.
+function conditionAt(source, opening, skipTrivia, readLiteral) {
+  const terms = [];
+  let term = skipTrivia(source, opening + 1);
+  let depth = 1;
+  for (let index = term; index < source.length; index = skipTrivia(source, index + 1)) {
+    const char = source[index];
+    if (char === "'" || char === '"' || char === "`") {
+      const literal = readLiteral(source, index, true);
+      if (!literal) return null;
+      index = literal.end - 1;
+    } else if (char === "(") depth++;
+    else if (char === ")" && --depth === 0) {
+      terms.push({ start: term, end: index });
+      return { end: index + 1, terms };
+    } else if (depth === 1 && char === "&" && source[index + 1] === "&") {
+      terms.push({ start: term, end: index });
+      term = skipTrivia(source, index + 2);
+      index++;
+    } else if (depth === 1 && (char === "?" || char === "," || source.startsWith("||", index))) return null;
+    else if (char === "/" || char === ";" || char === "{" || char === "}") return null;
+  }
+  return null;
+}
+
+function isFileAnchor(source, index, skipTrivia) {
+  const words = source.startsWith("__filename", index) ? ["__filename"] : ["import", ".", "meta", ".", "url"];
+  for (const word of words) {
+    if (!source.startsWith(word, index)) return false;
+    index = skipTrivia(source, index + word.length);
+  }
+  return source[index] === ")";
+}
+
+function checkedPath(source, start, end, skipTrivia, readLiteral) {
+  EXISTS_SYNC.lastIndex = start;
+  if (!EXISTS_SYNC.test(source)) return null;
+  const argument = skipTrivia(source, EXISTS_SYNC.lastIndex);
+  JOIN_FROM_FILE.lastIndex = argument;
+  const joined = JOIN_FROM_FILE.test(source);
+  const literal = readLiteral(source, joined ? skipTrivia(source, JOIN_FROM_FILE.lastIndex) : argument, true);
+  if (!literal) return null;
+  let close = skipTrivia(source, literal.end);
+  if (joined && source[close] === ")") close = skipTrivia(source, close + 1);
+  return source[close] === ")" && skipTrivia(source, close + 1) === end ? literal.spec : null;
+}
+
+function createImportGuards(source, words, blockEnds, skipTrivia, readLiteral) {
+  const tryStarts = new Map();
+  const ifStarts = new Map();
+  const guardedSpans = new Map();
+  const hasExistenceCheck = source.includes("existsSync");
+  let reanchored = false;
+  let firstLineEnd = -1;
+  let secondLineEnd = -1;
+
+  function nextLineEnd(index) {
+    if (index >= firstLineEnd) {
+      LINE_BREAK.lastIndex = index;
+      firstLineEnd = LINE_BREAK.exec(source)?.index ?? source.length;
+      secondLineEnd = firstLineEnd === source.length ? source.length : LINE_BREAK.exec(source)?.index ?? source.length;
+    }
+    return secondLineEnd;
+  }
+
+  function registerIfGuard(opening) {
+    const condition = conditionAt(source, opening, skipTrivia, readLiteral);
+    if (!condition) return;
+    const checked = new Map();
+    for (const term of condition.terms) {
+      const spec = checkedPath(source, term.start, term.end, skipTrivia, readLiteral);
+      if (spec) checked.set(spec, nextLineEnd(term.start));
+    }
+    if (!checked.size) return;
+    const body = skipTrivia(source, condition.end);
+    if (source[body] !== "{") {
+      const prefix = guardPrefix(source, body);
+      const guarded = [...checked].filter(([, end]) => prefix.start < end).map(([spec]) => spec);
+      if (guarded.length) ifStarts.set(prefix.start, new Set(guarded));
+      return;
+    }
+    const blockEnd = blockEnds.get(body);
+    if (blockEnd === undefined) return;
+    for (const [spec, lineEnd] of checked) {
+      const end = Math.min(blockEnd, lineEnd);
+      if (body >= end) continue;
+      if (!guardedSpans.has(spec)) guardedSpans.set(spec, { spans: [], cursor: 0 });
+      const { spans } = guardedSpans.get(spec);
+      if (spans.at(-1)?.end >= body) spans.at(-1).end = Math.max(spans.at(-1).end, end);
+      else spans.push({ start: body, end });
+    }
+  }
+
+  for (const { word, index } of words) {
+    const next = skipTrivia(source, index + word.length);
+    if (word === "require") {
+      if (source[next] !== "=") continue;
+      const constructor = skipTrivia(source, next + 1);
+      if (!source.startsWith("createRequire", constructor)) continue;
+      const args = skipTrivia(source, constructor + "createRequire".length);
+      if (source[args] === "(" && !isFileAnchor(source, skipTrivia(source, args + 1), skipTrivia)) reanchored = true;
+      continue;
+    }
+    if (word === "try" && source[next] === "{") {
+      const prefix = guardPrefix(source, skipTrivia(source, next + 1));
+      tryStarts.set(prefix.start, prefix.wraps);
+    }
+    if (hasExistenceCheck && word === "if" && source[next] === "(") registerIfGuard(next);
+  }
+
+  function isOptional(index, spec, callEnd) {
+    if (ifStarts.get(index)?.has(spec)) return true;
+    const group = guardedSpans.get(spec);
+    if (group) {
+      while (group.spans[group.cursor]?.end <= index) group.cursor++;
+      if (group.spans[group.cursor]?.start < index) return true;
+    }
+    let wrappers = tryStarts.get(index);
+    if (wrappers === undefined || source[callEnd] !== ")") return false;
+    let end = skipTrivia(source, callEnd + 1);
+    while (wrappers && source[end] === ")") {
+      wrappers--;
+      end = skipTrivia(source, end + 1);
+    }
+    if (wrappers) return false;
+    LOAD_MEMBER.lastIndex = end;
+    while (LOAD_MEMBER.test(source)) {
+      end = skipTrivia(source, LOAD_MEMBER.lastIndex);
+      LOAD_MEMBER.lastIndex = end;
+    }
+    if (source[end] === ";") end = skipTrivia(source, end + 1);
+    if (source[end] !== "}") return false;
+    const catcher = skipTrivia(source, end + 1);
+    return source.startsWith("catch", catcher) && ["{", "("].includes(source[skipTrivia(source, catcher + 5)]);
+  }
+
+  return { isOptional, reanchored };
+}
+
+module.exports = { createImportGuards };

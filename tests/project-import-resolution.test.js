@@ -96,7 +96,12 @@ test("imports resolve internal file and directory links and refuse links crossin
       "require('./alias');", "require('./folder/value');", "require('./escape/value');",
       "require('./escape/reentry/value');", "require('./folder/gone');",
     ].join("\n"));
-    check(root, ["./escape/value", "./escape/reentry/value", "./folder/gone"]);
+    check(root, ["./folder/gone"]);
+    const report = auditProject({ projectPath: root });
+    assert.deepEqual(report.notices.filter(n => n.code === "import-not-checked").map(n => n.message), [
+      "Could not check relative import ./escape/value in app.js.",
+      "Could not check relative import ./escape/reentry/value in app.js.",
+    ]);
   });
 
 test("absolute internal links resolve through the spelling used to open the project",

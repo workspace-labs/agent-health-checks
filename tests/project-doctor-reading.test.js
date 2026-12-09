@@ -109,8 +109,9 @@ test("TypeScript substitution refuses a matching source symlink escaping the pro
   fs.symlinkSync(externalFile, path.join(root, "src/escape.ts"));
 
   const report = auditProject({ projectPath: root });
-  assert.equal(brokenImports(report).length, 1);
-  assert.match(brokenImports(report)[0].message, /\.\/escape\.js$/);
+  assert.deepEqual(brokenImports(report), []);
+  assert.deepEqual(report.notices.filter(n => n.code === "import-not-checked").map(n => n.message),
+    ["Could not check relative import ./escape.js in src/main.ts."]);
   assert.ok(report.findings.some((finding) => finding.code === "symlink-escape"));
   assert.doesNotMatch(JSON.stringify(report), /outside-do-not-read/);
 });

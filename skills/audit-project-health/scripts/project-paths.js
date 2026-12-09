@@ -38,7 +38,6 @@ function createPathProbe(root, requested = root, timeExpired = () => false) {
     if (outside && !allowOutside) return null;
     // For metadata checks, a path beyond the root is unverified. The import
     // resolver permits explicit ../ names but excludes links crossing the boundary.
-    const refusedLink = allowOutside ? false : null;
     // An explicit ../ import may address a sibling. Start at the common
     // ancestor so no ambient filesystem tree is walked or opened for content.
     if (path.isAbsolute(relative)) {
@@ -55,7 +54,7 @@ function createPathProbe(root, requested = root, timeExpired = () => false) {
       const name = parts[index++];
       if (!name || name === ".") continue;
       if (name === "..") {
-        if (current === root) return refusedLink;
+        if (current === root) return null;
         current = path.dirname(current);
         continue;
       }
@@ -74,7 +73,7 @@ function createPathProbe(root, requested = root, timeExpired = () => false) {
           // either spelling there, without following any link beyond it.
           const anchor = [requested, root].find(base =>
             target === base || target.startsWith(base.endsWith(path.sep) ? base : base + path.sep));
-          if (!anchor) return refusedLink;
+          if (!anchor) return null;
           current = root;
           target = target.slice(anchor.length);
         }

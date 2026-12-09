@@ -148,6 +148,16 @@ These notices have `actionable: false` and do not count toward the findings tota
 
 Each audit allows 1,024 additional directory listings and link-target reads for name checks. Cached results remain available after the budget runs out. A lookup that still requires disk access is reported as unchecked. External relative imports use names and file types only. An external link whose target would need inspection also gets an unchecked notice.
 
+### Relative import notices in 0.14.0
+
+| Code | When it appears |
+|---|---|
+| `import-not-built` | The first missing folder is known output. One notice per folder gives the number of relative imports that point into it and the first importer path and line. |
+| `import-optional-absent` | A visibly guarded relative load is absent. |
+| `import-not-checked` | The checker could not verify the relative target, for example after refusing a boundary-crossing link, when TypeScript mirror settings are unavailable, or when `createRequire` changes the lookup anchor. |
+
+These notices are non-actionable. `package-entry-not-built` uses the same output evidence as `import-not-built`, including when the named package entry is the absent folder itself.
+
 
 ### Project rules and notices added in 0.5.0
 

@@ -4,7 +4,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { pathNotice } = require("./project-report");
-const { projectContext, gitInfoExclude, readIgnoreFile, addLiteralIgnoreFolders } = require("./project-context");
+const { projectContext, addLiteralIgnoreFolders } = require("./project-context");
+const { createIgnoreRules } = require("./project-ignore");
 const { hasUtf16Mark, packageReadProblem } = require("./package-text");
 
 const WORKSPACE_ARTIFACT_DIRS = new Map([
@@ -147,6 +148,8 @@ function collectProject(root, limits, rootEntries, started = Date.now(), profile
     return true;
   }
 
+  const ignoreRules = createIgnoreRules(root, limits, timeExpired);
+
   function artifactContext() {
     if (!context) {
       const canRead = rel => !timeExpired() && !(rel.includes("/") && ignoreNames.has(rel.split("/")[0]));
@@ -180,11 +183,10 @@ function collectProject(root, limits, rootEntries, started = Date.now(), profile
           (isNonProductionSource(rel, profile) && !isNonProductionSource(parentRel, profile))) excludedFolders.add(rel);
     }
     if (timeExpired()) return;
+    const { exclude, ignore } = ignoreRules.readDirectory(dir, entries);
     if (rootLevel) {
-      if (rootDirectoryNames.has(".git")) addLiteralIgnoreFolders(gitInfoExclude(root, limits, timeExpired), ignoreNames);
-      if (entries.some(entry => entry.name === ".gitignore" && entry.isFile())) {
-        addLiteralIgnoreFolders(readIgnoreFile(path.join(root, ".gitignore"), limits, timeExpired), ignoreNames);
-      }
+      addLiteralIgnoreFolders(exclude, ignoreNames);
+      addLiteralIgnoreFolders(ignore, ignoreNames);
       artifactContext();
     }
     // Inspect root files and src before a large asset tree can exhaust the budget.
@@ -408,8 +410,8 @@ function collectProject(root, limits, rootEntries, started = Date.now(), profile
     });
   }
   files.sort((a, b) => compareNames(a.rel, b.rel));
-  return { files, notices, unreadSources: [...unread].sort(), linkCount, otherLanguages, limited, totalBytes, workerPaths, incompleteDirectories, packageReadError, durationMs: Date.now() - started };
+  return { files, notices, ignoreRules, unreadSources: [...unread].sort(), linkCount, otherLanguages, limited, totalBytes, workerPaths, incompleteDirectories, packageReadError, durationMs: Date.now() - started };
 }
 
 module.exports = { collectProject, displayPath, compareNames, inside, hash, isIntentionalReferenceData,
-  SOURCE_EXT, isRuntimeSource, isNonProductionSource };
+  ROOT_OUTPUT_DIRS, SOURCE_EXT, isRuntimeSource, isNonProductionSource };

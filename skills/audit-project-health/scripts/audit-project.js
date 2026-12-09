@@ -4,11 +4,12 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { collectProject, displayPath, compareNames, inside, hash, isIntentionalReferenceData,
+const { collectProject, compareNames, inside, hash, isIntentionalReferenceData,
   SOURCE_EXT, isRuntimeSource, isNonProductionSource } = require("./project-collection");
 const { electronRules, executableEvidence, isExplicitNodeCli } = require("./source-evidence");
 const { createPathProbe, resolveNodeEntry } = require("./project-paths");
 const { relativeImportLiterals } = require("./import-context");
+const { importProjectContext, createImportResolver, importDiskPath } = require("./import-resolution");
 const { parsePackage } = require("./package-text");
 const { pathNotice, groupPathNotices, humanReport } = require("./project-report");
 
@@ -21,7 +22,6 @@ const DEFAULT_LIMITS = Object.freeze({
 });
 // These filename labels identify presentation formats, including component templates.
 const MARKUP_AND_STYLES = new Set(["HTML", "CSS", "Sass", "Less", "Vue", "Svelte", "Astro"]);
-const IMPORT_EXT = ["", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".json"];
 
 function normalizeLimits(input = {}) {
   const out = {};
@@ -220,21 +220,17 @@ function missingAfterCheck(found, subject, collected, incomplete = collected.lim
   return false;
 }
 
-function missingPackageEntry(entry, field, root, probe, collected) {
+function missingPackageEntry(entry, field, root, probe, collected, missingOutputFolder) {
   const absolute = path.resolve(root, entry);
   const found = resolveNodeEntry(absolute, probe);
   if (found === true) return false;
   const subject = `package.json ${field} entry ${entry}`;
-  const [first, next] = path.relative(root, absolute).split(path.sep);
-  if (next && ["dist", "build", "out"].includes(first)) {
-    const output = path.join(root, first);
-    if (probe(output, "directory") === false && probe(output) === false) {
-      collected.notices.push(pathNotice(entry, {
-        code: "package-entry-not-built", actionable: false,
-        message: `${subject}: not built yet, cannot confirm.`,
-      }));
-      return false;
-    }
+  if (found === false && missingOutputFolder(absolute)) {
+    collected.notices.push(pathNotice(entry, {
+      code: "package-entry-not-built", actionable: false,
+      message: `${subject}: not built yet, cannot confirm.`,
+    }));
+    return false;
   }
   return missingAfterCheck(found, subject, collected, collected.limited, entry);
 }
@@ -254,49 +250,6 @@ function detectStack(files, pkg) {
   if (names.has("pyproject.toml") || names.has("requirements.txt")) stack.add("Python");
   if (!stack.size) stack.add("Generic");
   return [...stack];
-}
-
-function importDiskPath(file, spec) {
-  // Bundlers such as Vite attach resource queries (`?url`, `?raw`) and fragments
-  // to a real on-disk path. Resolve the filesystem portion only.
-  const diskSpec = spec.split(/[?#]/, 1)[0];
-  return path.posix.join(path.posix.dirname(file.rel), diskSpec);
-}
-
-function resolveRelativeImport(file, base, fileSet, root, probe, fileMap) {
-  const typescript = /\.(?:tsx?|mts|cts)$/.test(file.rel);
-  const extension = path.posix.extname(base);
-  const substitutions = typescript ? {
-    ".js": [".ts", ".tsx", ".d.ts"], ".jsx": [".ts", ".tsx", ".d.ts"],
-    ".mjs": [".mts", ".d.mts"], ".cjs": [".cts", ".d.cts"],
-  }[extension] || [] : [];
-  const extensions = typescript ? [...IMPORT_EXT, ".d.ts", ".node"] :
-    [...IMPORT_EXT.filter(ext => ext !== ".ts" && ext !== ".tsx"), ".node"];
-  const candidates = [
-    ...substitutions.map((ext) => base.slice(0, -extension.length) + ext),
-    ...extensions.map((ext) => base + ext),
-    ...extensions.slice(1).map((ext) => path.posix.join(base, "index" + ext)),
-  ];
-  let unresolved = false;
-  for (const rel of candidates) {
-    if (fileSet.has(rel)) return true;
-    const exists = probe(path.resolve(root, rel), "file", true);
-    if (exists) return true;
-    if (exists === null) unresolved = null;
-  }
-
-  // Use only manifest text the bounded scan already read. Looking up an
-  // external or skipped directory may reveal a package, but not its main.
-  const directory = path.resolve(root, base);
-  const manifest = probe.locate(path.join(directory, "package.json"), "file", true);
-  if (!manifest) return manifest === null ? null : unresolved;
-  const metadata = fileMap.get(displayPath(root, manifest));
-  if (!metadata || metadata.skipped || metadata.binary) return null;
-  const { value: pkg, problem } = parsePackage(metadata);
-  if (problem) return null;
-  if (typeof pkg?.main !== "string" || !pkg.main) return unresolved;
-  const resolved = resolveNodeEntry(path.resolve(directory, pkg.main), probe);
-  return resolved === false ? unresolved : resolved;
 }
 
 // A script can mention a source path as data. Only command entry positions
@@ -458,6 +411,10 @@ function auditProject(options = {}) {
   });
 
   const pkg = parsed.value;
+  const importContext = importProjectContext({ pkg, fileMap, rootEntries, timeExpired });
+  const { resolveRelativeImport, missingOutputFolder } = createImportResolver({
+    root, probe, fileMap, importContext, isIgnored: collected.ignoreRules.matchesDirectory,
+  });
   const stack = detectStack(collected.files, pkg);
   const readmeNames = rootEntries.filter(entry => /^readme(?:\.(?:md|markdown|txt|rst))?$/i.test(entry.name)).map(entry => entry.name);
   if (missingAfterCheck(anyProjectFile(readmeNames, fileSet, root, probe), "Root README.md", collected)) add({
@@ -470,7 +427,7 @@ function auditProject(options = {}) {
 
   if (pkg && !timeExpired()) {
     const main = typeof pkg.main === "string" ? pkg.main.replace(/^\.\//, "") : "";
-    if (main && missingPackageEntry(main, "main", root, probe, collected)) add({
+    if (main && missingPackageEntry(main, "main", root, probe, collected, missingOutputFolder)) add({
       code: "missing-package-entry", category: "bug", severity: "high", confidence: "confirmed",
       message: `package.json declares a missing main entry: ${main}`, file: "package.json", line: lineAt(packageFile.text, packageFile.text.indexOf('"main"')),
       impact: "Node or Electron cannot launch through the declared package entry.",
@@ -482,7 +439,7 @@ function auditProject(options = {}) {
     const binEntries = new Set(bins.filter(value => typeof value === "string").map(value => value.replace(/^\.\//, "")));
     for (const entry of binEntries) {
       if (timeExpired()) break;
-      if (entry && missingPackageEntry(entry, "bin", root, probe, collected)) add({
+      if (entry && missingPackageEntry(entry, "bin", root, probe, collected, missingOutputFolder)) add({
         code: "missing-package-bin", category: "bug", severity: "high", confidence: "confirmed",
         message: `package.json declares a missing bin entry: ${entry}`,
         file: "package.json", line: lineAt(packageFile.text, packageFile.text.indexOf('"bin"')),
@@ -514,22 +471,36 @@ function auditProject(options = {}) {
   const runtimeSourceFiles = collected.files.filter(file =>
     !file.binary && !file.skipped && isRuntimeSource(file.rel, options.profile));
   const examinedSources = new Set();
+  const importsAwaitingOutput = new Map();
   const importLimit = 24;
   let brokenImports = 0;
   importFiles: for (const file of runtimeSourceFiles) {
     if (timeExpired()) break;
     examinedSources.add(file.rel);
     const reportedThrough = new Map();
-    for (const { index, spec, spelling } of relativeImportLiterals(file.text, file.rel)) {
+    for (const { index, spec, spelling, optional, reanchored } of relativeImportLiterals(file.text, file.rel)) {
       if (timeExpired()) break importFiles;
       const base = importDiskPath(file, spec);
       if (index < (reportedThrough.get(base) ?? 0)) continue;
-      const resolved = resolveRelativeImport(file, base, fileSet, root, probe, fileMap);
+      const resolved = reanchored ? null : resolveRelativeImport(file, base);
       if (resolved === null) {
         collected.notices.push({ code: "import-not-checked", actionable: false, message: `Could not check relative import ${spelling} in ${file.rel}.` });
         continue;
       }
-      if (resolved) continue;
+      if (resolved === true) continue;
+      if (typeof resolved === "string") {
+        const output = importsAwaitingOutput.get(resolved);
+        if (output) output.count++;
+        else importsAwaitingOutput.set(resolved, { count: 1, file: file.rel, line: lineAt(file.text, index) });
+        continue;
+      }
+      if (optional) {
+        collected.notices.push({
+          code: "import-optional-absent", actionable: false,
+          message: `Optional import ${spelling} in ${file.rel} is absent (guarded load).`,
+        });
+        continue;
+      }
       if (brokenImports === importLimit) {
         collected.notices.push({ code: "broken-import-limit", actionable: false, message: `Showing ${importLimit} broken relative imports. More exist.` });
         break importFiles;
@@ -545,6 +516,13 @@ function auditProject(options = {}) {
         recommendation: "Correct the import path or restore the missing module without changing unrelated imports.",
       });
     }
+  }
+  for (const [folder, { count, file, line }] of importsAwaitingOutput) {
+    const imports = count === 1 ? "relative import points" : "relative imports point";
+    collected.notices.push({
+      code: "import-not-built", actionable: false,
+      message: `${count} ${imports} into ${folder}/, which is not built or installed yet; cannot confirm. First: ${file}:${line}.`,
+    });
   }
 
   if (stack.includes("PWA") && !timeExpired()) {

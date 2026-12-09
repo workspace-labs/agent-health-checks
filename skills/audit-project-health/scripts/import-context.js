@@ -1,5 +1,7 @@
 "use strict";
 
+const { createImportGuards } = require("./import-guards");
+
 const LINE_BREAK = /[\r\n\u2028\u2029]/;
 
 function skipTrivia(source, index) {
@@ -19,7 +21,7 @@ function skipTrivia(source, index) {
 // Import checks need to enter ${...}; the legacy debugger reader deliberately does
 // not. Keep this dependency-free reader separate so its context rules cannot alter
 // debugger findings. This is lexical evidence, not execution or a module parser.
-function executableImportWordStarts(text, filename = "") {
+function executableImportWordStarts(text, filename = "", onGuardToken) {
   const source = String(text || "");
   // Plain TypeScript permits angle-bracket type assertions, but not JSX.
   const allowMarkup = !/\.[cm]?ts$/i.test(filename);
@@ -210,12 +212,17 @@ function executableImportWordStarts(text, filename = "") {
       const word = source.slice(start, i);
       if (word === "from" || word === "import" || word === "require") starts.add(start);
       const property = context.previous === ".";
-      if (!property && /^(if|while|for|with|switch|catch)$/.test(word)) context.control = true;
+      if (onGuardToken && !property) onGuardToken(word, start);
+      const newHeader = !property && /^(if|while|for|with|switch|catch)$/.test(word);
+      const optionalHeader = word === "catch" || word === "with";
+      const nextToken = newHeader && optionalHeader ? source[skipTrivia(source, i)] : "";
+      if (newHeader && (!optionalHeader || nextToken === "(")) context.control = true;
       if (!property && word === "function") context.callable = { expression: !context.statement };
       if (!property && (word === "class" || (context.statement && /^(interface|enum|namespace|module)$/.test(word)))) {
         context.classBody = { expression: !context.statement };
       }
       context.statement = !property && (/^(else|do|try|finally|export)$/.test(word)
+        || (word === "catch" && nextToken === "{")
         || (context.statement && /^(export|default|async|declare|abstract)$/.test(word)));
       context.regex = !property && (prefixWords.has(word) || context.statement);
       context.previous = word;
@@ -240,6 +247,7 @@ function executableImportWordStarts(text, filename = "") {
       context.regex = context.statement = Boolean(header && header.control);
       context.body = header && (header.callable || (header.control ? { expression: false } : null));
     } else if (char === "{") {
+      if (onGuardToken) onGuardToken(char, start);
       // A statement/function body permits a following regex; object literals and
       // function/arrow/class expressions finish a value, so a following / divides.
       const body = context.classBody || context.body;
@@ -250,6 +258,7 @@ function executableImportWordStarts(text, filename = "") {
       context.statement = Boolean(block);
     } else if (char === "}") {
       if (context.interpolation && !context.braces.length) { i++; contexts.pop(); continue; }
+      if (onGuardToken) onGuardToken(char, start);
       const body = context.braces.pop();
       context.regex = context.statement = Boolean(body && !body.expression);
     } else if (char === "=" && next === ">") {
@@ -287,16 +296,15 @@ function executableImportWordStarts(text, filename = "") {
 const escapePattern = /\\(?:\r\n|[\r\n\u2028\u2029]|x([\da-fA-F]{2})|u([\da-fA-F]{4})|u\{([\da-fA-F]+)\}|([0-3][0-7]{0,2}|[4-7][0-7]?)|([^xu]))/y;
 const simpleEscapes = new Map(Object.entries({ b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" }));
 
-function readRelativeLiteral(source, opening, call) {
+function readLiteral(source, opening, call) {
   const quote = source[opening];
   if (quote !== '"' && quote !== "'" && !(call && quote === "`")) return null;
-  if (source[opening + 1] !== "." && source[opening + 1] !== "\\") return null;
   let segment = opening + 1;
   let spec = "";
   for (let i = segment; i < source.length; i++) {
     if (source[i] === quote) {
       spec += source.slice(segment, i);
-      return spec.startsWith(".") ? { spec, end: i + 1 } : null;
+      return { spec, end: i + 1 };
     }
     if (quote === "`" && source.startsWith("${", i)) return null;
     if (quote !== "`" && (source[i] === "\n" || source[i] === "\r")) return null;
@@ -333,17 +341,39 @@ function readRelativeLiteral(source, opening, call) {
 function* relativeImportLiterals(source, filename) {
   const prefix = /\b(?:from\s*(?=["'])|require\s*(?:\.\s*resolve\s*)?\(|import\s*(?:\(|(?=["'])))/g;
   let starts;
+  let guards;
   for (const match of source.matchAll(prefix)) {
-    starts ??= executableImportWordStarts(source, filename);
+    if (!starts) {
+      const words = [];
+      const braces = [];
+      const blockEnds = new Map();
+      const tryGuard = source.includes("try");
+      const existsGuard = source.includes("existsSync");
+      const requireBinding = source.includes("createRequire");
+      const guardToken = tryGuard || existsGuard || requireBinding ? (word, index) => {
+        if ((tryGuard && word === "try") || (existsGuard && word === "if") || (requireBinding && word === "require")) {
+          words.push({ word, index });
+        }
+        if (existsGuard && word === "{") braces.push(index);
+        if (existsGuard && word === "}" && braces.length) blockEnds.set(braces.pop(), index);
+      } : undefined;
+      starts = executableImportWordStarts(source, filename, guardToken);
+      if (words.length) guards = createImportGuards(source, words, blockEnds, skipTrivia, readLiteral);
+    }
     if (!starts.has(match.index)) continue;
     const call = match[0].endsWith("(");
     const opening = skipTrivia(source, match.index + match[0].length);
-    const literal = readRelativeLiteral(source, opening, call);
-    if (!literal) continue;
+    if (![".", "\\"].includes(source[opening + 1])) continue;
+    const literal = readLiteral(source, opening, call);
+    if (!literal || !/^(?:\.{1,2}$|\.{1,2}\/)/.test(literal.spec)) continue;
     // Only a complete literal argument names a path. A comma can introduce
     // import attributes or require.resolve options after that argument.
-    if (call && ![",", ")"].includes(source[skipTrivia(source, literal.end)])) continue;
-    yield { index: match.index, spec: literal.spec, spelling: source.slice(opening + 1, literal.end - 1) };
+    const callEnd = call ? skipTrivia(source, literal.end) : -1;
+    if (call && ![",", ")"].includes(source[callEnd])) continue;
+    const load = { index: match.index, spec: literal.spec, spelling: source.slice(opening + 1, literal.end - 1) };
+    if (call && guards?.isOptional(match.index, literal.spec, callEnd)) load.optional = true;
+    if (guards?.reanchored && match[0].startsWith("require")) load.reanchored = true;
+    yield load;
   }
 }
 
