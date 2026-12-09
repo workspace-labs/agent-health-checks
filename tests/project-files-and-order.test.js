@@ -56,7 +56,10 @@ test("only the .key format check can open a protected regular file and every sec
   assert.equal(finding.code, "secret-files-present");
   assert.equal(finding.message, names.length + " secret-like files are present in the project tree; contents were not read.");
   assert.equal(finding.file, [...names].sort()[0]);
-  assert.equal(finding.verify, "Confirm ignore rules and version-control status without printing secret values. Files: " + [...names].sort().join(", ") + ".");
+  assert.equal(finding.verify, "Confirm ignore rules and version-control status without printing secret values. " +
+    "The checker protects a fixed list of file names. Other secret files, such as a randomly named cloud " +
+    "service-account key, are read as ordinary text and are never reported as secret files. " +
+    "An .npmrc can hold a registry token. Files: " + [...names].sort().join(", ") + ".");
   assert.ok(!JSON.stringify(report).includes("PRIVATE-FIXTURE-CONTENTS"));
 });
 

@@ -50,6 +50,8 @@ Only the root package receives project-level checks. Dependency and tool-cache n
 
 Project Checker uses bounded, regular `.gitignore` files in each visited folder and the root `.git/info/exclude`. It applies Git's folder matching and ordered negation. An excluded parent prevents re-inclusion of a child. A wildcard-only folder exclusion gets a notice and is skipped. The checker still inspects individual files matched by ignore patterns. Ignored folders are named in `git-ignored-folders`, with a count beyond the first 20. Protected and oversized files inside those folders are outside the scan. A scan starting in a repository subfolder cannot see the parent repository's ignore rules. See [Git’s ignore-file reference](https://git-scm.com/docs/gitignore).
 
+A protected file gets a notice when the ignore rules match it and the checker can establish that it is untracked. This requires either no root `.git` entry or a bounded regular Git index v2 or v3 from which the checker can read the path table without following links. A protected `.env` in a repository subfolder scanned by itself can still produce a high finding when the ignore rule lives above the scan root. A finding made up solely of `.npmrc` and `debug.keystore` files is medium severity.
+
 ## Optional profile: workspace
 
 The profile is off by default. Pass `--profile workspace` on the command line or `profile: "workspace"` to the module to apply the owner's app layout. The default treats the following names as ordinary project content.

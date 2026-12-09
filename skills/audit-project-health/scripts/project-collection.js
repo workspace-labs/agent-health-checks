@@ -60,7 +60,8 @@ function compareNames(left, right) {
 }
 
 function isProtectedFile(name, rel) {
-  return !TEMPLATE_SUFFIX.test(name) && (SECRET_NAMES.test(name) || /(?:^|\/)\.aws\/credentials$/i.test(rel));
+  const environmentFile = /\.env$/i.test(name) && !/^(?:example|sample|template)\./i.test(name);
+  return !TEMPLATE_SUFFIX.test(name) && (environmentFile || SECRET_NAMES.test(name) || /(?:^|\/)\.aws\/credentials$/i.test(rel));
 }
 
 function hasZipSignature(absolute, listed, timeExpired) {

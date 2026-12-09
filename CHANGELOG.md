@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.14.0] - 2026-12-09
+
+- Project Checker recognizes relative import paths after decoding, uses bundler evidence for extensionless TypeScript imports from JavaScript, and checks TypeScript root mirrors and known React Native, Expo and Vue CLI suffixes. Unverified links, guards, re-anchored loads and missing output have scan notices for their respective cases.
+- The checker applies root and nested Git ignore patterns to folders and names exclusions. It recognizes nested build and tool output, macOS app bundles and bundled or minified code. The import pass prioritizes application source and package entry folders before the 24-finding cap, and coverage counts files whose import checks completed.
+- Protected files that are both ignored and untracked receive a notice. Findings containing only `.npmrc` or `debug.keystore` are medium. Names ending in `.env` receive protection with template exceptions. The scanner distinguishes calls to global `eval` from definitions, type members, a locally declared `self` and JSX text.
+- Scan limits include assets and credentials within ignored directories, which are not traversed or reported individually. A scan from a repository subfolder cannot read its parents' ignore rules. A TypeScript configuration extended from a package supplies no `rootDirs` to the checker.
+- Three existing assertions were updated with owner approval. The TypeScript substitution through an escaping link now expects one unchecked import and keeps its refusal and outside-content checks. The four Capacitor lookalike cases expect a named `.gradle` skip and keep the broken import under web assets. The protected-file test keeps an exact full-string match for its expanded verification guidance.
+
 ## [0.13.1] - 2026-11-30
 
 - Skills Checker now recognizes slash-separated wording such as `assets/audio` in skill descriptions and prose. When a bare lowercase path with no extension has a missing target, ordinary wording produces no finding and a preceding instruction verb asks for review. Marked paths and standalone YAML path values still report missing files.

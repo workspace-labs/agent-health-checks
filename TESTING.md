@@ -11,6 +11,24 @@ node --test
 
 Run from the repository root. The suite uses Node’s built-in test runner and creates its fixtures in the system temporary directory. See the dated runs below for the exact versions tested.
 
+## Project Checker false alarms · 0.14.0 · 2026-12-09
+
+The clean `ea6c0ba` baseline passed all 986 original tests on Node 20.20.2. The staged Part A suite passed 1,040 tests and the staged Part B suite passed 1,058, both on Node 20.20.2. The final matrix ran `node --test --test-reporter=tap` on Apple silicon macOS 27.2.1.
+
+| Node | Tests | Passed | Failed | Skipped |
+|---|---:|---:|---:|---:|
+| 20.20.2 | 1,100 | 1,100 | 0 | 0 |
+| 22.23.1 | 1,100 | 1,100 | 0 | 0 |
+| 24.22.1 | 1,100 | 1,100 | 0 | 0 |
+| 26.13.1 | 1,100 | 1,100 | 0 | 0 |
+
+The initial combined run exposed a code-policy failure in the index reader. Using the already permitted Node OS module for the platform check resolved it while retaining the original policy assertion. Hosted CI and runs on Windows and Linux were outside this local matrix.
+
+- Part A's first regression run against the baseline passed 24 and failed 25. The intended failures covered IMP-01, IMP-02, IMP-03, IMP-04, IMP-05, IMP-06, IMP-08, IMP-10, REAL-4, PKG-1, PKG-2, SAFE-4 and the runtime aspects of DOC-01 and TEST-2. The DOC-01 wording test also failed on the old reference. Removing each of the seven file endings in turn from the candidate triggered 19 expected failures in total. The JavaScript and TypeScript fixtures exercise direct and folder index imports.
+- Part B's ignore, output and bundle fixtures passed two controls and failed 13 checks on the baseline across LIM-6, LIM-7, REAL-2, REAL-3, PKG-4, DOC-08, SRC-11 and IMP-07. REAL-5 failed its ordering and coverage case. Both DOC-02 guide checks failed. A scratch differential against Git agreed on 4,080 tested path decisions across 240 rule sets.
+- Part C's 42 new cases passed 19 controls and failed 23 checks on the baseline across SRC-01, PKG-10, SAFE-8, SRC-02 and SRC-12. The green run preserved the tracked-file and real-evaluation controls. A scratch Git check also verified case-renamed tracked files and Git index v2 and v3 under both hash layouts.
+- The 29 finding IDs were compared through the CLI with synthetic fixtures. Seven separately authorized project scans were repeated with both versions using default bounds and no project writes. Four moved from exit 2 to exit 0. All seven candidate scans completed without a scan-limit finding.
+
 ## Slash words in skill references · 0.13.1 · 2026-11-30
 
 The clean `700f284` baseline passed 886 of 886 tests on Node 20.20.2. Before the parser changed, the required fixtures failed on rows 1–10 and 20 and on the Arabic example. Rows 11–19, 21 and 22 and the other extra cases already passed. With all 54 new fixtures run against the archived baseline, the focused verdict suite recorded 65 tests, 39 passed, 26 failed and zero skipped. The 14 additional failures exercised quoted instructions, combining marks, prose at the start of a line or after a fenced block, YAML scalar boundaries and repeated paths with different amounts of evidence. All 65 verdict tests passed with the fix.

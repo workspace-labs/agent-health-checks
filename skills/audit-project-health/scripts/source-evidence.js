@@ -113,10 +113,13 @@ function sourceTokens(text, timeExpired) {
     if (value === "(") {
       const previous = tokens.at(-1);
       const control = /^(?:if|for|while|with)$/.test(previous?.value) && tokens.at(-2)?.value !== ".";
-      controlParens.push(control);
-      tokens.push({ value, index: i, expressionStart: canStartRegex || previous?.endsControl });
+      const token = { value, index: i, expressionStart: canStartRegex || previous?.endsControl };
+      controlParens.push({ control, token });
+      tokens.push(token);
     } else if (value === ")") {
-      tokens.push({ value, index: i, endsControl: controlParens.pop() });
+      const opening = controlParens.pop();
+      if (opening) opening.token.close = tokens.length;
+      tokens.push({ value, index: i, endsControl: opening?.control });
     } else {
       tokens.push({ value, index: i });
     }
@@ -219,7 +222,66 @@ function windowSandboxIndex(tokens, timeExpired) {
 
 const globalEvalReceivers = new Set(["window", "globalThis", "self", "global"]);
 
-function executableEvidence(source, electron, timeExpired) {
+const memberStarts = new Set(["{", "}", ",", ";", "*", "async", "static", "get", "set",
+  "abstract", "declare", "public", "private", "protected", "override"]);
+const objectStarts = new Set(["=", "(", "[", ",", "?", "return"]);
+const lineBreak = /[\r\n\u2028\u2029]/;
+
+function localEvalContext(tokens, source, filename, timeExpired) {
+  const definitions = new Set();
+  let localSelf = false;
+  const typed = /\.[cm]?tsx?$/i.test(filename);
+  const braces = [];
+  let groups = 0;
+  let pendingBody;
+  const value = i => tokens[i]?.value;
+  const newlineBefore = i => Boolean(tokens[i - 1] &&
+    lineBreak.test(source.slice(tokens[i - 1].index + tokens[i - 1].value.length, tokens[i].index)));
+
+  for (let i = 0; i < tokens.length; i++) {
+    if (i % 8192 === 0 && timeExpired()) return null;
+    const current = value(i);
+    const previous = value(i - 1);
+    const next = value(i + 1);
+    const property = previous === ".";
+    // Ambient TypeScript declarations leave the runtime global in place.
+    if (!property && previous !== "declare" && ["const", "let", "var"].includes(current) && next === "self") localSelf = true;
+
+    if (!property && (current === "class" && next !== ":" && next !== "(" ||
+        typed && /^(?:interface|type)$/.test(current) && /^[A-Za-z_$]/.test(next || ""))) {
+      pendingBody = { kind: current, depth: braces.length, groups, angles: 0, assigned: false };
+    }
+    const sameLevel = pendingBody && pendingBody.depth === braces.length && pendingBody.groups === groups;
+    if (sameLevel) {
+      if (current === "<") pendingBody.angles++;
+      if (current === ">" && pendingBody.angles) pendingBody.angles--;
+      if (current === "=" && !pendingBody.angles) pendingBody.assigned = true;
+      if (current === ";" || current === "}") pendingBody = undefined;
+    }
+    if (current === "{") {
+      const declaration = sameLevel && pendingBody && !pendingBody.angles &&
+        (pendingBody.kind !== "type" || pendingBody.assigned);
+      const object = objectStarts.has(previous) && (previous !== "return" || !newlineBefore(i));
+      braces.push(Boolean(declaration || object || (previous === ":" && braces.at(-1))));
+      if (declaration) pendingBody = undefined;
+    } else if (current === "}") braces.pop();
+    if (current === "(" || current === "[") groups++;
+    if (current === ")" || current === "]") groups--;
+
+    if (current !== "eval" || next !== "(") continue;
+    const functionName = previous === "function" || (previous === "*" && value(i - 2) === "function");
+    const close = tokens[i + 1].close;
+    const after = value(close + 1);
+    const previousEndsValue = /^(?:[A-Za-z_$0-9"'`]|[)\]])/.test(previous || "");
+    const startsMember = memberStarts.has(previous) || (braces.at(-1) && previousEndsValue && newlineBefore(i));
+    const methodBody = startsMember && after === "{" && (braces.at(-1) || !newlineBefore(close + 1));
+    const typeMember = typed && braces.at(-1) && startsMember && after === ":";
+    if (functionName || methodBody || typeMember) definitions.add(i);
+  }
+  return { definitions, localSelf };
+}
+
+function executableEvidence(source, electron, timeExpired, filename = "") {
   const debug = [];
   const dynamic = [];
   const settings = new Map();
@@ -230,6 +292,8 @@ function executableEvidence(source, electron, timeExpired) {
   }
   const tokens = sourceTokens(source, timeExpired);
   if (!tokens) return null;
+  const evalContext = source.includes("eval") ? localEvalContext(tokens, source, filename, timeExpired) : null;
+  if (timeExpired()) return null;
   const value = i => tokens[i]?.value;
   // The tokenizer keeps the two punctuation marks in an optional chain separate.
   const afterOptionalChain = i => value(i) === "?" && value(i + 1) === "." ? i + 2 : i;
@@ -243,7 +307,8 @@ function executableEvidence(source, electron, timeExpired) {
       /[\n\r\u2028\u2029]/.test(source.slice(tokens[after - 1].index, tokens[after].index));
   }
   function evalEvidenceAt(i) {
-    if (value(i - 1) === ".") return;
+    if (value(i - 1) === "." || value(i - 1) === "#" || evalContext?.definitions.has(i) ||
+        (value(i) === "self" && evalContext?.localSelf)) return;
     let name = i;
     let after = i + 1;
     if (globalEvalReceivers.has(value(i))) {

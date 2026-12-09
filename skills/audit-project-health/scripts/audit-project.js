@@ -8,13 +8,14 @@ const { collectProject, compareNames, inside, hash, isIntentionalReferenceData,
   SOURCE_EXT, isRuntimeSource, isNonProductionSource } = require("./project-collection");
 const { electronRules, executableEvidence, isExplicitNodeCli } = require("./source-evidence");
 const { createPathProbe, resolveNodeEntry } = require("./project-paths");
-const { relativeImportLiterals } = require("./import-context");
+const { relativeImportLiterals, maskJsxForCodeRules } = require("./import-context");
 const { importProjectContext, createImportResolver, importDiskPath } = require("./import-resolution");
 const { isBundledSource, bundledSourceNotices } = require("./bundled-source");
+const { readGitTrackedPaths } = require("./git-index");
 const { parsePackage } = require("./package-text");
 const { pathNotice, groupPathNotices, humanReport } = require("./project-report");
 
-const CHECKER_VERSION = "0.13.1";
+const CHECKER_VERSION = "0.14.0";
 const DEFAULT_LIMITS = Object.freeze({
   maxFiles: 2400,
   maxFileBytes: 512 * 1024,
@@ -562,12 +563,31 @@ function auditProject(options = {}) {
     if (missingAfterCheck(hasWorker, "Source service worker", collected, incompleteWorkerSearch)) add({ code: "pwa-missing-worker", category: "performance", severity: "medium", confidence: "recommendation", message: "PWA tooling is present but no source service worker was found.", file: "package.json", line: 1, impact: "Offline and caching behavior may depend entirely on generated framework output.", verify: "Inspect the production build and registration path.", recommendation: "Document the generated worker or add an intentional offline strategy." });
   }
 
-  const secretFiles = collected.files.filter((file) => file.secret);
+  const protectedFiles = collected.files.filter(file => file.secret);
+  const ignoredPaths = new Set(protectedFiles.filter(file =>
+    collected.ignoreRules.ignoresFile(file.rel)).map(file => file.rel));
+  const trackedPaths = ignoredPaths.size ? readGitTrackedPaths(root, timeExpired, [...ignoredPaths]) : null;
+  const ignoredFiles = trackedPaths ? protectedFiles.filter(file =>
+    ignoredPaths.has(file.rel) && !trackedPaths.has(file.rel)) : [];
+  const quietPaths = new Set(ignoredFiles.map(file => file.rel));
+  if (ignoredFiles.length) {
+    const noun = ignoredFiles.length === 1 ? "file" : "files";
+    collected.notices.push({
+      code: "secret-file-ignored", actionable: false,
+      message: `${ignoredFiles.length} protected ${noun} ignored by Git and not tracked; contents were not read: ${[...quietPaths].join(", ")}.`,
+    });
+  }
+  const secretFiles = protectedFiles.filter(file => !quietPaths.has(file.rel));
+  const benignNames = secretFiles.every(file => [".npmrc", "debug.keystore"].includes(path.posix.basename(file.rel)));
+  const hasNpmrc = secretFiles.some(file => path.posix.basename(file.rel).toLowerCase() === ".npmrc");
   if (secretFiles.length) add({
-    code: "secret-files-present", category: "security", severity: "high", confidence: "likely",
+    code: "secret-files-present", category: "security", severity: benignNames ? "medium" : "high", confidence: "likely",
     message: `${secretFiles.length} secret-like file${secretFiles.length === 1 ? " is" : "s are"} present in the project tree; contents were not read.`, file: secretFiles[0].rel, line: 1,
     impact: "Secrets may be copied, committed, packaged, or exposed accidentally.",
-    verify: "Confirm ignore rules and version-control status without printing secret values." +
+    verify: "Confirm ignore rules and version-control status without printing secret values. " +
+      "The checker protects a fixed list of file names. Other secret files, such as a randomly named cloud service-account key, " +
+      "are read as ordinary text and are never reported as secret files." +
+      (hasNpmrc ? " An .npmrc can hold a registry token." : "") +
       (secretFiles.length > 1 ? ` Files: ${secretFiles.map(file => file.rel).join(", ")}.` : ""),
     recommendation: "Keep secrets outside distributable source and document safe local configuration.",
   });
@@ -621,30 +641,32 @@ function auditProject(options = {}) {
   const cliFiles = timeExpired() ? new Set() : declaredCliFiles(pkg);
   for (const file of runtimeSourceFiles) {
     if (timeExpired()) break;
-    const evidence = executableEvidence(file.text, isElectron, timeExpired);
+    const source = maskJsxForCodeRules(file.text, file.rel, timeExpired);
+    if (source === null) break;
+    const evidence = executableEvidence(source, isElectron, timeExpired, file.rel);
     if (!evidence || timeExpired()) break;
     for (const [key, index] of evidence.settings) {
       const [, code, message, impact, recommendation] = electronRules.get(key);
       add({ code, category: "security", severity: "high", confidence: "likely", message, file: file.rel,
         line: lineAt(file.text, index), impact, verify: "Inspect the effective BrowserWindow webPreferences at runtime.", recommendation });
     }
-    const todo = file.text.match(/\b(?:TODO|FIXME)\b/g);
-    if (todo && todo.length) { todoCount += todo.length; if (!todoEvidence) todoEvidence = { file: file.rel, line: lineAt(file.text, file.text.search(/\b(?:TODO|FIXME)\b/)) }; }
+    const todo = source.match(/\b(?:TODO|FIXME)\b/g);
+    if (todo && todo.length) { todoCount += todo.length; if (!todoEvidence) todoEvidence = { file: file.rel, line: lineAt(file.text, source.search(/\b(?:TODO|FIXME)\b/)) }; }
     // Count output from explicitly unpackaged Electron tools for its existing notice.
     const toolOutput = Boolean(electronDependency && file.rel.startsWith("scripts/") &&
       normalizeDeclaredPath(pkg.main) !== file.rel && excludedByExplicitBuildFiles(file.rel, pkg));
-    if (toolOutput) toolingLogs += (file.text.match(/\bconsole\.log\b/g) || []).length;
+    if (toolOutput) toolingLogs += (source.match(/\bconsole\.log\b/g) || []).length;
     const debug = evidence.debug;
     let firstDebug = debug[0];
-    if (!toolOutput && !isExplicitNodeCli(file.text) && !evidence.mainGuard && !cliFiles.has(file.rel)) {
-      for (const match of file.text.matchAll(/\bconsole\.log\b/g)) {
+    if (!toolOutput && !isExplicitNodeCli(source) && !evidence.mainGuard && !cliFiles.has(file.rel)) {
+      for (const match of source.matchAll(/\bconsole\.log\b/g)) {
         debug.push(match.index);
         if (firstDebug === undefined || match.index < firstDebug) firstDebug = match.index;
       }
     }
     if (debug.length) { debugCount += debug.length; if (!debugEvidence) debugEvidence = { file: file.rel, line: lineAt(file.text, firstDebug) }; }
-    const emptyCatch = file.text.match(/catch\s*(?:\([^()]*\)\s*)?\{\s*\}/g);
-    if (emptyCatch && emptyCatch.length) { emptyCatchCount += emptyCatch.length; if (!emptyCatchEvidence) emptyCatchEvidence = { file: file.rel, line: lineAt(file.text, file.text.search(/catch\s*(?:\([^()]*\)\s*)?\{\s*\}/)) }; }
+    const emptyCatch = source.match(/catch\s*(?:\([^()]*\)\s*)?\{\s*\}/g);
+    if (emptyCatch && emptyCatch.length) { emptyCatchCount += emptyCatch.length; if (!emptyCatchEvidence) emptyCatchEvidence = { file: file.rel, line: lineAt(file.text, source.search(/catch\s*(?:\([^()]*\)\s*)?\{\s*\}/)) }; }
     if (evidence.dynamic.length) {
       dynamicExecCount += evidence.dynamic.length;
       if (!dynamicExecEvidence) dynamicExecEvidence = { file: file.rel, line: lineAt(file.text, evidence.dynamic[0]) };

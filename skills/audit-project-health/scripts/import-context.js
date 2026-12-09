@@ -18,10 +18,9 @@ function skipTrivia(source, index) {
   return index;
 }
 
-// Import checks need to enter ${...}; the legacy debugger reader deliberately does
-// not. Keep this dependency-free reader separate so its context rules cannot alter
-// debugger findings. This is lexical evidence, not execution or a module parser.
-function executableImportWordStarts(text, filename = "", onGuardToken) {
+// Track executable import words and recognize JSX boundaries for source rules.
+// This dependency-free reader supplies lexical evidence.
+function executableImportWordStarts(text, filename = "", { onGuardToken, markup, timeExpired } = {}) {
   const source = String(text || "");
   // Plain TypeScript permits angle-bracket type assertions, but not JSX.
   const allowMarkup = !/\.[cm]?ts$/i.test(filename);
@@ -32,6 +31,13 @@ function executableImportWordStarts(text, filename = "", onGuardToken) {
     "of", "return", "throw", "typeof", "void", "yield",
   ]);
   let i = 0;
+  let nextTimeCheck = 0;
+
+  function rememberMarkup(start) {
+    const last = markup.at(-1);
+    if (last?.end === start) last.end = i;
+    else markup.push({ start, end: i });
+  }
 
   function nameAt(index) {
     jsxName.lastIndex = index;
@@ -52,8 +58,16 @@ function executableImportWordStarts(text, filename = "", onGuardToken) {
   // a finding. Restore every candidate in the uncertain suffix in one pass.
   function keepUncertain(from) {
     const outer = contexts.find(frame => frame.jsx);
+    const recover = outer ? Math.min(outer.start, from) : from;
+    if (markup) {
+      while (markup.at(-1)?.end > recover) {
+        if (markup.at(-1).start < recover) { markup.at(-1).end = recover; break; }
+        markup.pop();
+      }
+      return starts;
+    }
     const words = /\b(?:import|from|require)\b/g;
-    words.lastIndex = outer ? Math.min(outer.start, from) : from;
+    words.lastIndex = recover;
     let word;
     while ((word = words.exec(source))) starts.add(word.index);
     return starts;
@@ -145,11 +159,17 @@ function executableImportWordStarts(text, filename = "", onGuardToken) {
   // Explicit contexts also bound stack usage for deeply nested untrusted templates.
   const contexts = [codeContext()];
   while (i < source.length) {
+    if (timeExpired && i >= nextTimeCheck) {
+      if (timeExpired()) return null;
+      nextTimeCheck = i + 8192;
+    }
     const context = contexts[contexts.length - 1];
     const char = source[i];
     const next = source[i + 1];
     if (context.jsx) {
+      const start = i;
       if (!readMarkup(context, char, next)) return keepUncertain(i);
+      if (markup && char !== "{") rememberMarkup(start);
       continue;
     }
     if (context.template) {
@@ -185,6 +205,7 @@ function executableImportWordStarts(text, filename = "", onGuardToken) {
     if (allowMarkup && char === "<" && (context.regex || newline) && openElement()) {
       // A line break can start a standalone JSX expression or continue a comparison.
       if (!context.regex) return keepUncertain(start);
+      if (markup) rememberMarkup(start);
       context.regex = context.statement = false;
       context.previous = "value";
       continue;
@@ -357,7 +378,7 @@ function* relativeImportLiterals(source, filename) {
         if (existsGuard && word === "{") braces.push(index);
         if (existsGuard && word === "}" && braces.length) blockEnds.set(braces.pop(), index);
       } : undefined;
-      starts = executableImportWordStarts(source, filename, guardToken);
+      starts = executableImportWordStarts(source, filename, { onGuardToken: guardToken });
       if (words.length) guards = createImportGuards(source, words, blockEnds, skipTrivia, readLiteral);
     }
     if (!starts.has(match.index)) continue;
@@ -377,4 +398,23 @@ function* relativeImportLiterals(source, filename) {
   }
 }
 
-module.exports = { executableImportWordStarts, relativeImportLiterals };
+function maskJsxForCodeRules(source, filename, timeExpired) {
+  if (!/\.[jt]sx$/i.test(filename) || !source.includes("<")) return source;
+  const markup = [];
+  if (!executableImportWordStarts(source, filename, { markup, timeExpired })) return null;
+  if (!markup.length) return source;
+
+  const parts = [];
+  let offset = 0;
+  for (const { start, end } of markup) {
+    if (timeExpired()) return null;
+    // Preserve newlines and offsets. The value marker lets a slash after JSX
+    // act as division in the source tokenizer.
+    parts.push(source.slice(offset, start), "0", source.slice(start + 1, end).replace(/[^\r\n\u2028\u2029]/g, " "));
+    offset = end;
+  }
+  parts.push(source.slice(offset));
+  return parts.join("");
+}
+
+module.exports = { executableImportWordStarts, relativeImportLiterals, maskJsxForCodeRules };
