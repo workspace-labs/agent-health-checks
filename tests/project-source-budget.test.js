@@ -63,12 +63,13 @@ test("a byte stop names every remaining source, even one small enough to fit by 
 });
 
 test("size skips name only eligible sources and show the first five paths in order", t => {
-  const files = { "tests/t.js": "long", "fixtures/f.ts": "long", "image.js": Buffer.from([0]), "README.md": "" };
+  const files = { "tests/t.js": "long", "fixtures/f.ts": "long", "README.md": "" };
   for (const name of ["g","b","f","a","e","c","d"]) files[name + ".ts"] = "long";
   const root = project(t, files);
   checkUnread(auditProject({ path: root, limits: { maxFileBytes: 3 } }),
     "7 JavaScript or TypeScript source files were not read: a.ts, b.ts, c.ts, d.ts, e.ts and 2 more");
-  checkUnread(auditProject({ path: root }));
+  fs.writeFileSync(path.join(root, "image.js"), Buffer.from([0]));
+  checkUnread(auditProject({ path: root }), "1 JavaScript or TypeScript source file was not read: image.js");
 });
 
 test("a file-count stop names remaining source in a subfolder", t => {

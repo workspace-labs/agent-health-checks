@@ -4,7 +4,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { collectProject, compareNames, hash, isIntentionalReferenceData,
-  SOURCE_EXT, isRuntimeSource, isNonProductionSource } = require("./project-collection");
+  SOURCE_EXT, isCodeSource, isRuntimeSource, isTestPath, isNonProductionSource } = require("./project-collection");
 const { electronRules, executableEvidence, isExplicitNodeCli } = require("./source-evidence");
 const { createPathProbe, resolveNodeEntry } = require("./project-paths");
 const { relativeImportLiterals, maskJsxForCodeRules } = require("./import-context");
@@ -13,19 +13,20 @@ const { isBundledSource, bundledSourceNotices } = require("./bundled-source");
 const { readGitTrackedPaths } = require("./git-index");
 const { scanBudget } = require("./project-budget");
 const { parsePackage } = require("./package-text");
+const { unexaminedLanguages, applicationTestSources, nestedElectronFolders, inElectronFolder } = require("./project-source-scope");
+const { scriptCommands, scriptFileArgument, commandStart } = require("./package-commands");
 const { pathNotice, groupPathNotices, humanReport, quoteProjectValue,
-  withProjectText, withTerminalText, carryTerminalText } = require("./project-report");
+  withProjectText, withTerminalText, carryTerminalText, markTestCode } = require("./project-report");
 const { resolveHome, refusesRoot } = require("./project-home");
 
-const CHECKER_VERSION = "0.15.0";
+const CHECKER_VERSION = "0.16.0";
 const DEFAULT_LIMITS = Object.freeze({
   maxFiles: 2400,
   maxFileBytes: 512 * 1024,
   maxTotalBytes: 14 * 1024 * 1024,
   maxDurationMs: 1600,
 });
-// These filename labels identify presentation formats, including component templates.
-const MARKUP_AND_STYLES = new Set(["HTML", "CSS", "Sass", "Less", "Vue", "Svelte", "Astro"]);
+const SOFTENED_TEST_RULES = new Set(["broken-relative-import", "debug-residue", "todo-concentration", "empty-catch"]);
 
 function normalizeLimits(input = {}) {
   const out = {};
@@ -212,9 +213,37 @@ function makeFinding(reportDigest, data) {
   return carryTerminalText(data, finding);
 }
 
-function coverageNotice(count, languages = []) {
-  const message = `Code rules examined ${count} JavaScript/TypeScript file${count === 1 ? "" : "s"}. Other languages seen but not examined: ${languages.join(", ") || "none"}.`;
+function coverageNotice(count, languages = [], testCount = 0, unjudgedTests = 0) {
+  const tests = testCount ? ` (${testCount} in test code)` : "";
+  const unjudged = unjudgedTests ? ` Discovered test files without a complete code check: ${unjudgedTests}.` : "";
+  const message = `Code rules examined ${count} JavaScript/TypeScript file${count === 1 ? "" : "s"}${tests}. Other languages seen but not examined: ${languages.join(", ") || "none"}.${unjudged}`;
   return { code: "code-coverage", actionable: false, message };
+}
+
+function testScriptProblem(script, root, probe, missingOutputFolder, timeExpired) {
+  const commands = scriptCommands(script, timeExpired);
+  if (!commands?.length) return null;
+  const placeholders = new Set(["echo", "exit", "true", ":"]);
+  if (commands.every(words => placeholders.has(words[commandStart(words)]))) {
+    return () => "The test script contains only placeholder commands (echo, exit, true or :).";
+  }
+  for (const words of commands) {
+    if (timeExpired()) return null;
+    if (placeholders.has(words[commandStart(words)])) continue;
+    const argument = scriptFileArgument(words, true);
+    if (!argument) continue;
+    if (/[*?[\]{}!~]/.test(argument)) return null;
+    const rel = normalizeDeclaredPath(argument);
+    if (!rel || !(SOURCE_EXT.has(path.posix.extname(rel).toLowerCase()) ||
+      /^(?:test|tests|spec)$/i.test(path.posix.basename(rel)))) return null;
+    const absolute = path.resolve(root, rel);
+    if (probe(absolute, "file") === false && probe(absolute, "directory") === false &&
+      missingOutputFolder(absolute) === "" && !timeExpired()) {
+      return format => `The test script names a missing file or folder: ${format(argument)}.`;
+    }
+    return null;
+  }
+  return null;
 }
 
 // A name can be present, absent, or uncheckable (permissions or a link boundary).
@@ -413,8 +442,8 @@ function auditProject(options = {}) {
   const rawFindings = [];
   const add = (data) => rawFindings.push(data);
 
-  if (collected.unreadSources.length) {
-    const unread = collected.unreadSources;
+  const unread = [...new Set([...collected.unreadSources, ...collected.failedSources])].sort();
+  if (unread.length) {
     const remaining = unread.length > 5 ? ` and ${unread.length - 5} more` : "";
     add(withProjectText({
       code: "source-not-read", category: "coverage", severity: "medium", confidence: "recommendation",
@@ -490,13 +519,16 @@ function auditProject(options = {}) {
     }
     const scripts = pkg.scripts || {};
     const testScript = typeof scripts.test === "string" ? scripts.test.trim() : "";
-    if (!timeExpired() && (!testScript || /^echo\s+(["']?)(?:error:\s*)?no test specified\1\s*&&\s*exit\s+1$/i.test(testScript))) add({
+    const testProblem = timeExpired() ? null : testScript
+      ? testScriptProblem(testScript, root, probe, missingOutputFolder, timeExpired)
+      : () => "The package has no usable test script.";
+    if (testProblem) add(withProjectText({
       code: "missing-test-script", category: "tests", severity: "medium", confidence: "recommendation",
-      message: "The package has no usable test script.", file: "package.json", line: lineAt(packageFile.text, Math.max(0, packageFile.text.indexOf('"scripts"'))),
+      file: "package.json", line: lineAt(packageFile.text, Math.max(0, packageFile.text.indexOf('"scripts"'))),
       impact: "Regressions are harder to detect consistently across agents and machines.",
       verify: "Check for a test runner invoked outside package.json before adding a script.",
       recommendation: "Expose the smallest reliable automated test command through the package scripts.",
-    });
+    }, format => ({ message: testProblem(format) })));
     const dependencyCount = Object.keys(pkg.dependencies || {}).length + Object.keys(pkg.devDependencies || {}).length;
     const lockfiles = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
     if (dependencyCount && missingAfterCheck(timeExpired() ? null : anyProjectFile(lockfiles, fileSet, root, probe), "Dependency lockfile", collected)) add({
@@ -510,14 +542,17 @@ function auditProject(options = {}) {
 
   const importLimit = 24;
   const checkedImports = new Map();
-  const checkedRules = new Set();
+  const checkedRules = new Map();
+  const edges = new Map();
   const bundledFiles = new Set();
   const rootSources = [];
   const srcSources = [];
   const remainingSources = [];
+  const testSources = [];
   for (const file of collected.files) {
-    if (file.binary || file.skipped || !isRuntimeSource(file.rel, options.profile)) continue;
-    if (!file.rel.includes("/")) rootSources.push(file);
+    if (file.binary || file.skipped || !isCodeSource(file.rel, options.profile)) continue;
+    if (isTestPath(file.rel)) testSources.push(file);
+    else if (!file.rel.includes("/")) rootSources.push(file);
     else if (file.rel.startsWith("src/")) srcSources.push(file);
     else remainingSources.push(file);
   }
@@ -540,7 +575,11 @@ function auditProject(options = {}) {
       if (index < (reportedThrough.get(base) ?? 0)) continue;
       let resolved = null;
       if (!reanchored) {
-        if (!targets.has(base)) targets.set(base, resolveRelativeImport(file, base));
+        if (!targets.has(base)) targets.set(base, resolveRelativeImport(file, base, target => {
+          if (!isCodeSource(target, options.profile) || !fileMap.has(target)) return;
+          if (!edges.has(file.rel)) edges.set(file.rel, new Set());
+          edges.get(file.rel).add(target);
+        }));
         resolved = targets.get(base);
       }
       if (resolved === null) {
@@ -574,39 +613,23 @@ function auditProject(options = {}) {
     return { entries, complete: !timeExpired() };
   }
 
-  let todoCount = 0;
-  let todoEvidence = null;
-  let debugCount = 0;
-  let debugEvidence = null;
-  let emptyCatchCount = 0;
-  let emptyCatchEvidence = null;
-  let dynamicExecCount = 0;
-  let dynamicExecEvidence = null;
   let toolingLogs = 0;
   const electronDependency = pkg?.dependencies?.electron || pkg?.devDependencies?.electron;
   const isElectron = stack.includes("Electron");
+  const electronFolders = nestedElectronFolders(collected.files, collected.notices, timeExpired);
   const cliFiles = timeExpired() ? new Set() : declaredCliFiles(pkg);
-  function isEarlierEvidence(current, file) {
-    return !current || compareNames(file.rel, current.file) < 0;
-  }
 
   function checkSourceRules(file) {
-    if (timeExpired()) return false;
+    if (timeExpired()) return null;
     const source = maskJsxForCodeRules(file.text, file.rel, timeExpired);
-    if (source === null) return false;
-    const evidence = executableEvidence(source, isElectron, timeExpired, file.rel);
-    if (!evidence || timeExpired()) return false;
+    if (source === null) return null;
+    const evidence = executableEvidence(source, isElectron || inElectronFolder(file.rel, electronFolders), timeExpired, file.rel);
+    if (!evidence || timeExpired()) return null;
     // Only prove that a tool is unpackaged while its declared file rules can be checked.
     const toolOutput = Boolean(electronDependency && file.rel.startsWith("scripts/") &&
       normalizeDeclaredPath(pkg.main) !== file.rel && excludedByExplicitBuildFiles(file.rel, pkg, timeExpired));
-    if (timeExpired()) return false;
-    for (const [key, index] of evidence.settings) {
-      const [, code, message, impact, recommendation] = electronRules.get(key);
-      add({ code, category: "security", severity: "high", confidence: "likely", message, file: file.rel,
-        line: lineAt(file.text, index), impact, verify: "Inspect the effective BrowserWindow webPreferences at runtime.", recommendation });
-    }
-    const todo = source.match(/\b(?:TODO|FIXME)\b/g);
-    if (todo && todo.length) { todoCount += todo.length; if (isEarlierEvidence(todoEvidence, file)) todoEvidence = { file: file.rel, line: lineAt(file.text, source.search(/\b(?:TODO|FIXME)\b/)) }; }
+    if (timeExpired()) return null;
+    const todo = source.match(/\b(?:TODO|FIXME)\b/g) || [];
     if (toolOutput) toolingLogs += (source.match(/\bconsole\.log\b/g) || []).length;
     const debug = evidence.debug;
     let firstDebug = debug[0];
@@ -616,18 +639,19 @@ function auditProject(options = {}) {
         if (firstDebug === undefined || match.index < firstDebug) firstDebug = match.index;
       }
     }
-    if (debug.length) { debugCount += debug.length; if (isEarlierEvidence(debugEvidence, file)) debugEvidence = { file: file.rel, line: lineAt(file.text, firstDebug) }; }
-    const emptyCatch = source.match(/catch\s*(?:\([^()]*\)\s*)?\{\s*\}/g);
-    if (emptyCatch && emptyCatch.length) { emptyCatchCount += emptyCatch.length; if (isEarlierEvidence(emptyCatchEvidence, file)) emptyCatchEvidence = { file: file.rel, line: lineAt(file.text, source.search(/catch\s*(?:\([^()]*\)\s*)?\{\s*\}/)) }; }
-    if (evidence.dynamic.length) {
-      dynamicExecCount += evidence.dynamic.length;
-      if (isEarlierEvidence(dynamicExecEvidence, file)) dynamicExecEvidence = { file: file.rel, line: lineAt(file.text, evidence.dynamic[0]) };
-    }
-    return !timeExpired();
+    const emptyCatch = source.match(/catch\s*(?:\([^()]*\)\s*)?\{\s*\}/g) || [];
+    return {
+      complete: !timeExpired(),
+      settings: evidence.settings,
+      todo: [todo.length, todo.length ? source.search(/\b(?:TODO|FIXME)\b/) : 0],
+      debug: [debug.length, firstDebug],
+      emptyCatch: [emptyCatch.length, emptyCatch.length ? source.search(/catch\s*(?:\([^()]*\)\s*)?\{\s*\}/) : 0],
+      dynamic: [evidence.dynamic.length, evidence.dynamic[0]],
+    };
   }
 
   let anySourceJudged = false;
-  for (const file of [...rootSources, ...srcSources, ...remainingSources]) {
+  for (const file of [...rootSources, ...srcSources, ...remainingSources, ...testSources]) {
     if (timeExpired()) break;
     const bundled = isBundledSource(file, timeExpired);
     if (bundled === null) break;
@@ -637,12 +661,44 @@ function auditProject(options = {}) {
     }
     const imports = checkImports(file);
     checkedImports.set(file, imports);
-    if (checkSourceRules(file)) {
-      checkedRules.add(file.rel);
-      if (imports.complete) anySourceJudged = true;
-    }
+    const source = checkSourceRules(file);
+    if (source) checkedRules.set(file.rel, source);
+    if (source?.complete && imports.complete) anySourceJudged = true;
   }
   collected.notices.push(...bundledSourceNotices([...bundledFiles].sort(compareNames)));
+  const applicationTests = applicationTestSources(edges, timeExpired);
+  const isTestCode = file => isTestPath(file) && !applicationTests.has(file);
+  function addCodeFinding(finding, testCode = isTestCode(finding.file)) {
+    if (testCode) {
+      finding = markTestCode(finding);
+      if (SOFTENED_TEST_RULES.has(finding.code)) {
+        finding.severity = "low";
+        if (finding.confidence === "confirmed") finding.confidence = "likely";
+      }
+    }
+    add(finding);
+  }
+
+  const sourceCounts = [new Map(), new Map()];
+  for (const [rel, source] of checkedRules) {
+    const file = fileMap.get(rel);
+    const totals = sourceCounts[Number(isTestCode(rel))];
+    for (const [key, index] of source.settings) {
+      const [, code, message, impact, recommendation] = electronRules.get(key);
+      addCodeFinding({ code, category: "security", severity: "high", confidence: "likely", message, file: rel,
+        line: lineAt(file.text, index), impact, verify: "Inspect the effective BrowserWindow webPreferences at runtime.", recommendation });
+    }
+    for (const rule of ["todo", "debug", "emptyCatch", "dynamic"]) {
+      const [count, index] = source[rule];
+      if (!count) continue;
+      const current = totals.get(rule);
+      const evidence = current?.evidence;
+      totals.set(rule, {
+        count: (current?.count || 0) + count,
+        evidence: evidence && compareNames(evidence.file, rel) <= 0 ? evidence : { file: rel, line: lineAt(file.text, index) },
+      });
+    }
+  }
 
   const importsAwaitingOutput = new Map();
   const importExaminedSources = new Set();
@@ -650,7 +706,10 @@ function auditProject(options = {}) {
   let brokenImports = 0;
   const publicationOrder = [...checkedImports.keys()].sort((a, b) => compareNames(a.rel, b.rel));
   // Select capped findings in Round 1 order even though source is judged in read order.
-  publishImports: for (const file of importCheckOrder(publicationOrder, pkg)) {
+  const preferredImports = importCheckOrder(publicationOrder, pkg);
+  const appImports = preferredImports.filter(file => !isTestCode(file.rel));
+  const testImports = preferredImports.filter(file => isTestCode(file.rel));
+  publishImports: for (const file of [...appImports, ...testImports]) {
     const { entries, complete } = checkedImports.get(file);
     for (const { finding, notice, output, index, overflow } of entries) {
       if (overflow || (finding && brokenImports === importLimit)) {
@@ -659,7 +718,7 @@ function auditProject(options = {}) {
       }
       if (finding) {
         brokenImports++;
-        add(finding);
+        addCodeFinding(finding);
       } else if (notice) collected.notices.push(notice);
       else {
         const entry = importsAwaitingOutput.get(output);
@@ -669,7 +728,7 @@ function auditProject(options = {}) {
     }
     if (complete) {
       importExaminedSources.add(file.rel);
-      if (checkedRules.has(file.rel)) examinedSources.add(file.rel);
+      if (checkedRules.get(file.rel)?.complete) examinedSources.add(file.rel);
     }
   }
   for (const [folder, { count, file, line }] of importsAwaitingOutput) {
@@ -704,21 +763,26 @@ function auditProject(options = {}) {
       message: `${ignoredFiles.length} protected ${noun} ignored by Git and not tracked; contents were not read: ${[...quietPaths].map(format).join(", ")}.`,
     })));
   }
-  const secretFiles = protectedFiles.filter(file => !quietPaths.has(file.rel));
-  const benignNames = secretFiles.every(file => [".npmrc", "debug.keystore"].includes(path.posix.basename(file.rel)));
-  const hasNpmrc = secretFiles.some(file => path.posix.basename(file.rel).toLowerCase() === ".npmrc");
-  if (secretFiles.length) add(withProjectText({
-    code: "secret-files-present", category: "security", severity: benignNames ? "medium" : "high", confidence: "likely",
-    message: `${secretFiles.length} secret-like file${secretFiles.length === 1 ? " is" : "s are"} present in the project tree; contents were not read.`, file: secretFiles[0].rel, line: 1,
-    impact: "Secrets may be copied, committed, packaged, or exposed accidentally.",
-    recommendation: "Keep secrets outside distributable source and document safe local configuration.",
-  }, format => ({
-    verify: "Confirm ignore rules and version-control status without printing secret values. " +
-      "The checker protects a fixed list of file names. Other secret files, such as a randomly named cloud service-account key, " +
-      "are read as ordinary text and are never reported as secret files." +
-      (hasNpmrc ? " An .npmrc can hold a registry token." : "") +
-      (secretFiles.length > 1 ? ` Files: ${secretFiles.map(file => format(file.rel)).join(", ")}.` : ""),
-  })));
+  const activeProtected = protectedFiles.filter(file => !quietPaths.has(file.rel));
+  function reportProtectedFiles(secretFiles, testCode) {
+    if (!secretFiles.length) return;
+    const benignNames = secretFiles.every(file => [".npmrc", "debug.keystore"].includes(path.posix.basename(file.rel)));
+    const hasNpmrc = secretFiles.some(file => path.posix.basename(file.rel).toLowerCase() === ".npmrc");
+    addCodeFinding(withProjectText({
+      code: "secret-files-present", category: "security", severity: benignNames ? "medium" : "high", confidence: "likely",
+      message: `${secretFiles.length} secret-like file${secretFiles.length === 1 ? " is" : "s are"} present in the project tree; contents were not read.`, file: secretFiles[0].rel, line: 1,
+      impact: "Secrets may be copied, committed, packaged, or exposed accidentally.",
+      recommendation: "Keep secrets outside distributable source and document safe local configuration.",
+    }, format => ({
+      verify: "Confirm ignore rules and version-control status without printing secret values. " +
+        "The checker protects a fixed list of file names. Other secret files, such as a randomly named cloud service-account key, " +
+        "are read as ordinary text and are never reported as secret files." +
+        (hasNpmrc ? " An .npmrc can hold a registry token." : "") +
+        (secretFiles.length > 1 ? ` Files: ${secretFiles.map(file => format(file.rel)).join(", ")}.` : ""),
+    })), testCode);
+  }
+  reportProtectedFiles(activeProtected.filter(file => !isTestCode(file.rel)), false);
+  reportProtectedFiles(activeProtected.filter(file => isTestCode(file.rel)), true);
 
   const largeFiles = collected.files.filter((file) => file.size > 1024 * 1024 && !file.secret && !file.keyDocument).sort((a, b) => b.size - a.size || compareNames(a.rel, b.rel));
   const oversized = [];
@@ -765,15 +829,24 @@ function auditProject(options = {}) {
     code: "tooling-console-output", actionable: false, classification: "unpackaged-tool-output",
     message: `${toolingLogs} console.log occurrences belong to scripts excluded by the explicit Electron package files; executable debugger and other source checks still apply.`,
   });
-  if (todoCount >= 8) add({ code: "todo-concentration", category: "maintainability", severity: "low", confidence: "recommendation", message: `${todoCount} TODO/FIXME markers remain in source files.`, ...todoEvidence, impact: "Deferred work may hide known gaps or make readiness unclear.", verify: "Review the markers and distinguish active work from stale notes.", recommendation: "Convert meaningful items into tracked work and remove obsolete markers." });
-  if (debugCount >= 4) add({ code: "debug-residue", category: "performance", severity: "low", confidence: "recommendation", message: `${debugCount} debugger or console.log statements remain in source files.`, ...debugEvidence, impact: "Verbose production logging can expose data or add noise and small runtime cost.", verify: "Check the production build and intended logging policy.", recommendation: "Remove temporary statements or route intentional logs through the project logger." });
-  if (emptyCatchCount) add({ code: "empty-catch", category: "bug", severity: "medium", confidence: "likely", message: `${emptyCatchCount} empty catch block${emptyCatchCount === 1 ? " suppresses" : "s suppress"} errors without evidence.`, ...emptyCatchEvidence, impact: "Failures may become silent and difficult to diagnose.", verify: "Exercise the surrounding failure path and inspect expected recovery behavior.", recommendation: "Handle, report, or deliberately document the swallowed error." });
-  if (dynamicExecCount) add({ code: "dynamic-code-execution", category: "security", severity: "high", confidence: "likely", message: `${dynamicExecCount} dynamic code execution primitive${dynamicExecCount === 1 ? " was" : "s were"} found.`, ...dynamicExecEvidence, impact: "Untrusted input may become executable code if the call path is not tightly controlled.", verify: "Trace every input reaching the cited primitive.", recommendation: "Replace dynamic evaluation with explicit parsing or a constrained dispatch table." });
+  for (const totals of sourceCounts) {
+    const { count: todoCount = 0, evidence: todoEvidence } = totals.get("todo") || {};
+    const { count: debugCount = 0, evidence: debugEvidence } = totals.get("debug") || {};
+    const { count: emptyCatchCount = 0, evidence: emptyCatchEvidence } = totals.get("emptyCatch") || {};
+    const { count: dynamicExecCount = 0, evidence: dynamicExecEvidence } = totals.get("dynamic") || {};
+    if (todoCount >= 8) addCodeFinding({ code: "todo-concentration", category: "maintainability", severity: "low", confidence: "recommendation", message: `${todoCount} TODO/FIXME markers remain in source files.`, ...todoEvidence, impact: "Deferred work may hide known gaps or make readiness unclear.", verify: "Review the markers and distinguish active work from stale notes.", recommendation: "Convert meaningful items into tracked work and remove obsolete markers." });
+    if (debugCount >= 4) addCodeFinding({ code: "debug-residue", category: "performance", severity: "low", confidence: "recommendation", message: `${debugCount} debugger or console.log statements remain in source files.`, ...debugEvidence, impact: "Verbose production logging can expose data or add noise and small runtime cost.", verify: "Check the production build and intended logging policy.", recommendation: "Remove temporary statements or route intentional logs through the project logger." });
+    if (emptyCatchCount) addCodeFinding({ code: "empty-catch", category: "bug", severity: "medium", confidence: "likely", message: `${emptyCatchCount} empty catch block${emptyCatchCount === 1 ? " suppresses" : "s suppress"} errors without evidence.`, ...emptyCatchEvidence, impact: "Failures may become silent and difficult to diagnose.", verify: "Exercise the surrounding failure path and inspect expected recovery behavior.", recommendation: "Handle, report, or deliberately document the swallowed error." });
+    if (dynamicExecCount) addCodeFinding({ code: "dynamic-code-execution", category: "security", severity: "high", confidence: "likely", message: `${dynamicExecCount} dynamic code execution primitive${dynamicExecCount === 1 ? " was" : "s were"} found.`, ...dynamicExecEvidence, impact: "Untrusted input may become executable code if the call path is not tightly controlled.", verify: "Trace every input reaching the cited primitive.", recommendation: "Replace dynamic evaluation with explicit parsing or a constrained dispatch table." });
+  }
 
   const languages = [...collected.otherLanguages].sort();
-  collected.notices.push(coverageNotice(examinedSources.size, languages));
-  const programmingLanguages = languages.filter(language => !MARKUP_AND_STYLES.has(language));
-  if (!examinedSources.size && programmingLanguages.length) add({
+  const seenTestCode = [...examinedSources].filter(isTestCode).length;
+  const unjudgedTestCode = [...collected.testSourcePaths]
+    .filter(rel => !examinedSources.has(rel) && !bundledFiles.has(rel));
+  collected.notices.push(coverageNotice(examinedSources.size, languages, seenTestCode, unjudgedTestCode.length));
+  const programmingLanguages = unexaminedLanguages(collected.files, options.profile, timeExpired);
+  if (programmingLanguages.length) add({
     code: "code-not-examined", category: "coverage", severity: "low", confidence: "recommendation",
     message: `${programmingLanguages.join(", ")} code was not examined.`, file: ".", line: 1,
     impact: "Source issues in these languages can be absent from this report.",
@@ -781,7 +854,7 @@ function auditProject(options = {}) {
     recommendation: "Use a checker that examines those languages.",
   });
 
-  const unjudged = new Set([...collected.unreadSources, ...collected.failedSources]);
+  const unjudged = new Set([...unread, ...unjudgedTestCode]);
   for (const file of collected.files) {
     if (!file.binary && isRuntimeSource(file.rel, options.profile) &&
         !examinedSources.has(file.rel) && !bundledFiles.has(file.rel)) unjudged.add(file.rel);

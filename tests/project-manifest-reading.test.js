@@ -75,6 +75,8 @@ test("binary sources, manifests, images and fonts share a bounded notice", t => 
   const sources = ["a.js", "b.jsx", "c.mjs", "d.cjs", "e.ts", "f.tsx", "g.cts", "h.mts", "i.json", "j.webmanifest", "package.json"];
   const files = Object.fromEntries([...sources, "picture.png", "font.woff2"].map(name => [name, utf16]));
   const report = project(t, files);
+  assert.deepEqual(report.scan.unjudgedSources, sources.slice(0, 6));
+  assert.equal(report.findings.filter(item => item.code === "source-not-read").length, 1);
   assert.equal(report.notices.length, 2);
   const binary = report.notices.find(n => n.code === "binary-source-skipped");
   assert.equal(binary.count, sources.length + 2);
@@ -93,6 +95,8 @@ test("the same source in plain UTF-8 is checked", t => {
 
 test("a UTF-16 source BOM discloses a skipped file even when no byte is zero", t => {
   const report = project(t, { "index.js": Buffer.from([0xff, 0xfe, 0x2d, 0x4e]) });
+  assert.deepEqual(report.scan.unjudgedSources, ["index.js"]);
+  assert.deepEqual(report.findings.map(item => item.code), ["source-not-read"]);
   assert.deepEqual(report.notices, [{
     code: "binary-source-skipped", message: "Skipped index.js because it looks binary.", actionable: false,
   }, {

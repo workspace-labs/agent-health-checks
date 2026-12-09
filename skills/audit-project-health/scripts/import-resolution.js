@@ -72,12 +72,18 @@ function createImportResolver({ root, probe, fileMap, importContext, isIgnored =
     return "";
   }
 
-  function directLookup(base, typescript) {
+  function directLookup(base, typescript, onResolved) {
     let absent = false;
     for (const rel of candidateFiles(base, typescript, importContext)) {
-      if (fileMap.has(rel)) return true;
-      const exists = probe(path.resolve(root, rel), "file", true);
-      if (exists === true) return true;
+      if (fileMap.has(rel)) {
+        onResolved(rel);
+        return true;
+      }
+      const exists = probe.locate(path.resolve(root, rel), "file", true);
+      if (typeof exists === "string") {
+        onResolved(displayPath(root, exists));
+        return true;
+      }
       if (exists === null) absent = null;
     }
 
@@ -91,16 +97,21 @@ function createImportResolver({ root, probe, fileMap, importContext, isIgnored =
     if (problem) return null;
     if (typeof pkg?.main !== "string" || !pkg.main) return absent;
     const main = path.resolve(directory, pkg.main);
-    const resolved = resolveNodeEntry(main, probe);
+    const resolved = resolveNodeEntry(main, candidate => {
+      const found = probe.locate(candidate, "file");
+      if (typeof found !== "string") return found;
+      onResolved(displayPath(root, found));
+      return true;
+    });
     if (resolved !== false) return resolved;
     if (absent === null) return null;
     const output = missingOutputFolder(main);
     return output === "" ? false : output;
   }
 
-  function resolveRelativeImport(file, base) {
+  function resolveRelativeImport(file, base, onResolved = () => {}) {
     const typescript = /\.(?:tsx?|mts|cts)$/i.test(file.rel);
-    const direct = directLookup(base, typescript);
+    const direct = directLookup(base, typescript, onResolved);
     if (direct === true || typeof direct === "string") return direct;
 
     let unresolved = direct;
@@ -117,7 +128,7 @@ function createImportResolver({ root, probe, fileMap, importContext, isIgnored =
             unresolved = null;
             continue;
           }
-          const found = directLookup(path.posix.join(dir, suffix), typescript);
+          const found = directLookup(path.posix.join(dir, suffix), typescript, onResolved);
           if (found === true) return true;
           if (found === null) unresolved = null;
         }

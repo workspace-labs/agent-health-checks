@@ -51,13 +51,14 @@ test("clean JavaScript stays Healthy and lists the number of files examined", t 
   checkCoverage(report, "Code rules examined 1 JavaScript/TypeScript file. Other languages seen but not examined: none.");
 });
 
-test("mixed languages get one notice and no finding; source tests and samples do not count", t => {
+test("mixed languages at or above the threshold get a coverage finding and count test code", t => {
   const report = auditProject({ profile: "workspace", path: project(t, {
     "src/app.js": "", "src/base.ts": "", "src/other.py": "", "src/more.py": "", "foo.go": "",
     "tests/app.js": "", "fixtures/test.ts": "", "src/demos/demo.ts": "",
   }) });
-  assert.equal(report.findings.length, 0);
-  checkCoverage(report, "Code rules examined 2 JavaScript/TypeScript files. Other languages seen but not examined: Go, Python.");
+  assert.deepEqual(report.findings.map(f => [f.code, f.message]),
+    [["code-not-examined", "Go, Python code was not examined."]]);
+  checkCoverage(report, "Code rules examined 4 JavaScript/TypeScript files (2 in test code). Other languages seen but not examined: Go, Python.");
 });
 
 test("an empty project and an unavailable root disclose zero examined files", t => {
@@ -113,7 +114,11 @@ test("demos, skill templates, caches and nested dependencies are named together"
   const files = {};
   for (const name of [...folders, "tests", "fixtures"]) files[name + "/code.js"] = "require('./missing');";
   const report = auditProject({ profile: "workspace", path: project(t, files) });
-  assert.equal(report.statusKey, "healthy");
+  assert.equal(report.statusKey, "watch");
+  assert.deepEqual(report.findings.map(f => [f.code, f.file, f.severity, f.confidence, f.message]), [
+    ["broken-relative-import", "fixtures/code.js", "low", "likely", "Relative import does not resolve: ./missing (in test code)"],
+    ["broken-relative-import", "tests/code.js", "low", "likely", "Relative import does not resolve: ./missing (in test code)"],
+  ]);
   assert.deepEqual(boundary(report, "folders-not-judged"), ["Code rules excluded 5 folders: lib/.cache, lib/node_modules, pkg/.git, skills-library/foo/templates, src/demos."]);
 });
 
@@ -221,12 +226,13 @@ for (const readme of [false, true]) {
   });
 }
 
-test("stylesheets and markup-only component templates have notices without findings", t => {
+test("component templates contribute unexamined code alongside ordinary stylesheets", t => {
   const report = auditProject({ path: project(t, {
     "styles.sass": "body\n  color: black", "styles.scss": "body { color: black; }", "styles.less": ".site {}",
     "Page.vue": "<template><h1>Site</h1></template>", "Page.svelte": "<h1>Site</h1>", "Page.astro": "<h1>Site</h1>",
   }) });
-  assert.deepEqual(report.findings, []);
+  assert.deepEqual(report.findings.map(f => [f.code, f.message]),
+    [["code-not-examined", "Astro, Svelte, Vue code was not examined."]]);
   checkCoverage(report, "Code rules examined 0 JavaScript/TypeScript files. Other languages seen but not examined: Astro, Less, Sass, Svelte, Vue.");
 });
 
@@ -237,7 +243,7 @@ test("a mixed static site names only programming languages in its coverage findi
   }) });
   assert.equal(report.statusKey, "watch");
   assert.deepEqual(report.findings.map(f => [f.code, f.message]), [
-    ["code-not-examined", "Go, Python code was not examined."],
+    ["code-not-examined", "Go, Python, Vue code was not examined."],
   ]);
   checkCoverage(report, "Code rules examined 0 JavaScript/TypeScript files. Other languages seen but not examined: CSS, Go, HTML, Python, Vue.");
 });

@@ -247,7 +247,8 @@ test("R4 names a listed but unreadable source in JSON", t => {
   const report = auditProject({ path: root });
   assert.deepEqual(report.scan.unjudgedSources, ["app.js"]);
   assert.ok(report.notices.some(item => item.code === "unreadable-file"));
-  assert.ok(!report.findings.some(item => item.code === "source-not-read"));
+  assert.deepEqual(report.findings.filter(item => item.code === "source-not-read").map(item => item.message),
+    ["1 JavaScript or TypeScript source file was not read: app.js"]);
 });
 
 for (const [bound, processing, wall] of [["time", 50, 1], ["wall", 0, 500]]) {

@@ -32,6 +32,7 @@ function quoteProjectValue(value) {
 }
 
 const terminalDetails = Symbol("terminal details");
+const TEST_CODE_SUFFIX = " (in test code)";
 
 function withTerminalText(item, details) {
   return Object.defineProperty(item, terminalDetails, { value: details });
@@ -43,6 +44,14 @@ function withProjectText(item, fields) {
 
 function carryTerminalText(source, target) {
   return source[terminalDetails] ? withTerminalText(target, source[terminalDetails]) : target;
+}
+
+function markTestCode(finding) {
+  const details = finding[terminalDetails];
+  const result = { ...finding, message: finding.message + TEST_CODE_SUFFIX };
+  return details ? withTerminalText(result, {
+    ...details, message: (details.message ?? finding.message) + TEST_CODE_SUFFIX,
+  }) : result;
 }
 
 const location = Symbol("notice path");
@@ -128,8 +137,9 @@ function humanReport(report) {
   ];
   const groups = new Map();
   for (const item of report.findings) {
-    if (!groups.has(item.code)) groups.set(item.code, { first: item, count: 0 });
-    groups.get(item.code).count++;
+    const key = item.code + (item.message.endsWith(TEST_CODE_SUFFIX) ? TEST_CODE_SUFFIX : "");
+    if (!groups.has(key)) groups.set(key, { first: item, count: 0 });
+    groups.get(key).count++;
   }
   const ordered = [...groups.values()].sort((a, b) => terminalPriority(a.first) - terminalPriority(b.first));
   let omitted = 0;
@@ -156,5 +166,5 @@ function humanReport(report) {
 }
 
 module.exports = {
-  pathNotice, groupPathNotices, humanReport, terminalText, quoteProjectValue, withTerminalText, withProjectText, carryTerminalText,
+  pathNotice, groupPathNotices, humanReport, terminalText, quoteProjectValue, withTerminalText, withProjectText, carryTerminalText, markTestCode,
 };

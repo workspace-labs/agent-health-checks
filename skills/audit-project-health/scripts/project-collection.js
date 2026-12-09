@@ -37,6 +37,8 @@ const BINARY_EXT = new Set([
   ".eot", ".jar", ".class", ".dex", ".avi", ".dmg", ".app", ".exe", ".dll", ".so", ".dylib", ".wasm", ".sqlite",
 ]);
 const SOURCE_EXT = new Set([".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"]);
+const BINARY_SOURCE_EXT = new Set([".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"]);
+const TS_PACKET_BYTES = 188;
 // Recognize other source languages by filename without claiming to analyze them.
 const OTHER_LANGUAGES = new Map(Object.entries({
   ".py": "Python", ".pyi": "Python", ".go": "Go", ".rs": "Rust", ".swift": "Swift", ".php": "PHP",
@@ -100,6 +102,14 @@ function hash(value) {
   return crypto.createHash("sha256").update(value).digest("hex");
 }
 
+function isTransportStream(sample, size) {
+  if (sample.length < 2 * TS_PACKET_BYTES || size % TS_PACKET_BYTES !== 0) return false;
+  for (let offset = 0; offset < sample.length; offset += TS_PACKET_BYTES) {
+    if (sample[offset] !== 0x47) return false;
+  }
+  return true;
+}
+
 function isTestPath(rel) {
   return /(?:^|\/)(?:tests?|__tests__|fixtures?)(?:\/|$)|\.(?:test|spec)\.[^.]+$/i.test(String(rel || ""));
 }
@@ -116,8 +126,12 @@ function isNonProductionSource(rel, profile) {
     || /^skills-library\/[^/]+\/templates(?:\/|$)/.test(value);
 }
 
+function isCodeSource(rel, profile) {
+  return SOURCE_EXT.has(path.posix.extname(rel).toLowerCase()) && !isNonProductionSource(rel, profile);
+}
+
 function isRuntimeSource(rel, profile) {
-  return SOURCE_EXT.has(path.posix.extname(rel).toLowerCase()) && !isTestPath(rel) && !isNonProductionSource(rel, profile);
+  return isCodeSource(rel, profile) && !isTestPath(rel);
 }
 
 function shouldSkipFolder(name, profile) {
@@ -128,12 +142,16 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
   const files = [];
   const pending = [];
   const unread = new Set();
+  const testSourcePaths = new Set();
   const failedSources = new Set();
   let inspectedLinks = 0;
   let linkCount = 0;
   const notices = [];
   let context;
   const incompleteDirectories = new Set();
+  const unreadableExamples = [];
+  const unreadableErrors = new Map();
+  let unreadableCount = 0;
   const workerPaths = [];
   const nestedPackages = [];
   const otherLanguages = new Set();
@@ -190,6 +208,13 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
     } catch { return false; }
   }
 
+  function recordUnreadableEntry(rel, error) {
+    const code = error?.code || "UNKNOWN";
+    unreadableCount++;
+    unreadableErrors.set(code, (unreadableErrors.get(code) || 0) + 1);
+    if (unreadableExamples.length < 10) unreadableExamples.push({ rel, code });
+  }
+
   function walk(dir) {
     // A caller may already have listed the root when the deadline expires.
     // Retain names already in memory without starting another directory read.
@@ -198,11 +223,17 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
     try {
       entries = dir === root && rootEntries ? rootEntries : fs.readdirSync(dir, { withFileTypes: true });
     } catch (error) {
+      if (error?.code === "ENOENT") return;
       const rel = displayPath(root, dir);
       incompleteDirectories.add(rel);
-      notices.push(pathNotice(rel, withProjectText({ code: "unreadable-directory" }, format => ({
-        message: `Could not read ${format(rel)}: ${format(error.message)}`,
-      }))));
+      if (error?.code) {
+        recordUnreadableEntry(rel, error);
+      } else {
+        // Keep the detailed diagnostic when no filesystem error code is available.
+        notices.push(pathNotice(rel, withProjectText({ code: "unreadable-directory" }, format => ({
+          message: `Could not read ${format(rel)}: ${format(error.message)}`,
+        }))));
+      }
       return;
     }
     const rootLevel = dir === root;
@@ -233,7 +264,9 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
         }));
         continue;
       }
-      if (entry.isFile() && !protectedFile && isRuntimeSource(rel, profile)) unread.add(rel);
+      if (entry.isFile() && !protectedFile && isCodeSource(rel, profile)) {
+        (isTestPath(rel) ? testSourcePaths : unread).add(rel);
+      }
       if (/(?:service-worker|sw)\.(?:js|ts)$/i.test(entry.name)) workerPaths.push(rel);
       pending.push({ rel, absolute: path.join(dir, entry.name), ext, protectedFile, link: entry.isSymbolicLink() });
     }
@@ -251,8 +284,11 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
       const absolute = path.join(dir, name);
       const rel = parentRel + name;
       let stat;
-      try { stat = fs.lstatSync(absolute); } catch {
-        incompleteDirectories.add(displayPath(root, dir));
+      try { stat = fs.lstatSync(absolute); } catch (error) {
+        if (error?.code !== "ENOENT") {
+          incompleteDirectories.add(displayPath(root, dir));
+          recordUnreadableEntry(rel, error);
+        }
         continue;
       }
       if (timeExpired()) return;
@@ -344,19 +380,27 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
       reportLink(rel, absolute, admitted && !textFull);
       continue;
     }
+    const codeSource = !protectedFile && isCodeSource(rel, profile);
     let stat;
     try { stat = fs.lstatSync(absolute); } catch (error) {
-      if (unread.delete(rel) && (error?.code === "EACCES" || error?.code === "EPERM")) failedSources.add(rel);
-      incompleteDirectories.add(path.posix.dirname(rel));
+      unread.delete(rel);
+      if (error?.code === "ENOENT") testSourcePaths.delete(rel);
+      else {
+        if (codeSource) failedSources.add(rel);
+        incompleteDirectories.add(path.posix.dirname(rel));
+        recordUnreadableEntry(rel, error);
+      }
       continue;
     }
     if (stat.isSymbolicLink()) {
       unread.delete(rel);
+      testSourcePaths.delete(rel);
       reportLink(rel, absolute, !textFull);
       continue;
     }
     if (!stat.isFile()) {
       unread.delete(rel);
+      testSourcePaths.delete(rel);
       incompleteDirectories.add(path.posix.dirname(rel));
       continue;
     }
@@ -402,15 +446,18 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
         const count = fs.readSync(fd, prefix, offset, prefix.length - offset, offset);
         if (count === 0) throw new Error("File changed");
         offset += count;
-        if (prefix.subarray(offset - count, offset).includes(0)) break;
+        if ((ext !== ".ts" || prefix[0] !== 0x47) && prefix.subarray(offset - count, offset).includes(0)) break;
       }
       const sample = prefix.subarray(0, offset);
       const sourceOrManifest = SOURCE_EXT.has(ext) || ext === ".json" || ext === ".webmanifest";
-      const binary = sample.includes(0) || (sourceOrManifest && hasUtf16Mark(sample));
+      const transportStream = ext === ".ts" && isTransportStream(sample, size);
+      const binary = transportStream || sample.includes(0) || (sourceOrManifest && hasUtf16Mark(sample));
       if (binary) {
         unread.delete(rel);
+        if (transportStream) testSourcePaths.delete(rel);
+        if (!transportStream && codeSource && BINARY_SOURCE_EXT.has(ext)) failedSources.add(rel);
         binaryNotice(rel);
-        const entry = { rel, absolute, size, binary: true, skipped: oversized, text: "", digest: `binary:${size}` };
+        const entry = { rel, absolute, size, binary: true, transportStream, skipped: oversized, text: "", digest: `binary:${size}` };
         if (path.basename(rel) === "package.json" && !oversized) entry.packageProblem = packageReadProblem(sample);
         files.push(entry);
         continue;
@@ -449,7 +496,12 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
       files.push(entry);
       if (pending[index].rank > 0 && pending[index].rank < 4) hasSourceToJudge = true;
     } catch (error) {
-      if (unread.delete(rel)) failedSources.add(rel);
+      unread.delete(rel);
+      if (error?.code === "ENOENT") {
+        testSourcePaths.delete(rel);
+        continue;
+      }
+      if (codeSource) failedSources.add(rel);
       if (rel === "package.json") packageReadError = ["EACCES", "EPERM"].includes(error?.code) ? "access was denied" : "the file read failed";
       notices.push(pathNotice(rel, { code: "unreadable-file", message: name => `Could not read ${name}.` }));
     } finally {
@@ -461,6 +513,13 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
     code: "file-not-checked", actionable: false,
     message: "File reading stopped early to leave processing time for the source checks.",
   });
+  if (unreadableCount) {
+    const errors = [...unreadableErrors].map(([code, count]) => `${code}: ${count}`).join(", ");
+    const rest = unreadableCount > unreadableExamples.length ? `, and ${unreadableCount - unreadableExamples.length} more` : "";
+    notices.push(withProjectText({ code: "unreadable-entry", count: unreadableCount, actionable: true }, format => ({
+      message: `Could not inspect ${unreadableCount} ${unreadableCount === 1 ? "entry" : "entries"} (${errors}): ${unreadableExamples.map(({ rel, code }) => `${format(rel)} (${code})`).join(", ")}${rest}.`,
+    })));
+  }
   if (nestedPackages.length) {
     nestedPackages.sort();
     notices.push(withProjectText({ code: "nested-packages-not-judged", actionable: false }, format => ({
@@ -496,10 +555,10 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
   files.sort((a, b) => compareNames(a.rel, b.rel));
   const limitNotice = budget.notice();
   if (limitNotice) notices.push(limitNotice);
-  return { files, notices, ignoreRules, unreadSources: [...unread].sort(), linkCount, otherLanguages,
+  return { files, notices, ignoreRules, unreadSources: [...unread].sort(), linkCount, otherLanguages, testSourcePaths,
     limited: Boolean(limitNotice), listingCutShort, failedSources, totalBytes, workerPaths, incompleteDirectories,
     packageReadError, durationMs: budget.duration() };
 }
 
 module.exports = { collectProject, displayPath, compareNames, inside, hash, isIntentionalReferenceData,
-  ROOT_OUTPUT_DIRS, SOURCE_EXT, isRuntimeSource, isNonProductionSource };
+  ROOT_OUTPUT_DIRS, SOURCE_EXT, OTHER_LANGUAGES, isCodeSource, isRuntimeSource, isTestPath, isNonProductionSource };

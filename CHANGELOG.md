@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0] - 2026-12-09
+
+- Project Checker applies code rules in test paths and labels findings that come from test code. It gives full severity and confidence to dynamic execution, Electron settings, protected files and test-path code imported by application source.
+- Discloses unreadable entries with grouped error codes and paths. Unreadable or binary-looking JavaScript and TypeScript source is named as unread. MPEG transport streams with a `.ts` extension retain binary media handling.
+- Applies Electron rules within nested packages that declare Electron. Unsupported code, including Vue, Svelte and Astro, gets a coverage finding at 20% of code files or 50 files. Flags placeholder-only test commands and verified absent test targets.
+- Existing assertions updated with owner approval (line numbers at `66f8919`): `tests/project-coverage.test.js:59–60` checks mixed-language coverage and the test-file count, `:116` checks Watch and both softened imports, `:229` includes component coverage, and `:240` includes Vue in the language list. `tests/project-round2-scan.test.js:250` expects the unread `app.js` finding. `tests/project-source-budget.test.js:71` expects the unread zero-byte `image.js` finding. Added unread-source assertions in the approved binary-source and UTF-16 cases in `tests/project-manifest-reading.test.js:74–101`.
+
 ## [0.15.0] - 2026-12-09
 
 - Project Checker adds `scan` to the report contract. A stopped scan says Incomplete, names each stopping bound with its numeric limit, keeps proven findings and lists discovered runtime sources it could not fully judge. A CPU or wall stop gives Unavailable and exit 1 when no runtime source finished both rule passes and the verdict would otherwise be Watch or Healthy, provided that listing was cut short or the project has eligible runtime source. Findings that give Needs attention keep that status and exit 2.

@@ -173,12 +173,20 @@ These notices are non-actionable. `package-entry-not-built` uses the same output
 
 | Code | Where it appears | Exact message template |
 |---|---|---|
-| `code-coverage` | Notice in every report | `Code rules examined <n> JavaScript/TypeScript file(s). Other languages seen but not examined: <languages or none>.` |
+| `code-coverage` | Notice in every report | `Code rules examined <n> JavaScript/TypeScript file(s) [(<n> in test code)]. Other languages seen but not examined: <languages or none>.` |
 | `code-not-examined` | Low coverage finding, recommendation | `<languages> code was not examined.` |
 | `nested-packages-not-judged` | Notice | `Nested packages were not judged: <paths>.` |
 | `folders-not-judged` | Notice | `Code rules excluded <n> folder(s): <paths>.` |
 | `git-ignored-folders` | Notice | `Git ignore rules excluded <n> folder(s): <paths>.` |
 | `package-not-examined` | Low coverage finding, recommendation | `The root package.json was not examined because <reason>.` |
+
+The test-code count appears when positive. When discovered test files lack a complete check, the coverage notice includes their count. Findings from test code use ` (in test code)` and retain their rule code. Broken relative imports, debug residue, TODO concentration and empty catches from test code have low severity and non-confirmed confidence.
+
+`code-not-examined` applies when unsupported languages, including Vue, Svelte and Astro, account for at least 20% of code files or at least 50 files. HTML, CSS, Sass and Less are excluded from the count.
+
+`unreadable-entry` is an actionable grouped notice and finding for entries that cannot be inspected. It includes the count, filesystem error codes and up to ten example paths. `ENOENT` races stay quiet. Unreadable source and binary-looking JavaScript or TypeScript files can be listed in `source-not-read` and `scan.unjudgedSources`. MPEG transport streams remain binary media.
+
+`nested-electron-package` is a non-actionable notice naming the nested package folder where Electron source rules ran.
 
 Use the singular noun for one and plural for every other count. Paths and languages use fixed code-unit order, separated by a comma and a space. The two package processing reasons are `its nesting exceeds 256 levels` and `its metadata could not be processed`. Syntax errors in ordinary JSON retain the parser diagnostic. All four new notices carry `actionable: false`. They add no findings. The coverage notice includes recognized markup, stylesheet and component formats. The coverage finding lists only recognized programming languages, and only when zero files received JavaScript/TypeScript checks. The missing-README rule applies independently.
 
