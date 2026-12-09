@@ -12,6 +12,7 @@ function sourceTokens(text, filename, timeExpired, { onInert, onComment } = {}) 
   const interpolations = [];
   const controlParens = [];
   const braces = [];
+  const brackets = [];
   let nextTimeCheck = 8192;
   let inTemplate = false;
   let templateStart = 0;
@@ -158,15 +159,17 @@ function sourceTokens(text, filename, timeExpired, { onInert, onComment } = {}) 
       const previous = tokens.at(-1);
       const control = /^(?:if|for|while|with)$/.test(previous?.value) && tokens.at(-2)?.value !== ".";
       const token = { value, index: i, expressionStart: canStartRegex || previous?.endsControl };
-      controlParens.push({ control, token });
+      controlParens.push({ control, token, position: tokens.length });
       tokens.push(token);
     } else if (value === ")") {
       const opening = controlParens.pop();
       if (opening) opening.token.close = tokens.length;
-      tokens.push({ value, index: i, endsControl: opening?.control });
+      tokens.push({ value, index: i, endsControl: opening?.control, open: opening?.position });
     } else {
       if (value === "{") braces.push(tokens.length);
-      const open = value === "}" ? braces.pop() : undefined;
+      if (value === "[") brackets.push(tokens.length);
+      const open = value === "}" ? braces.pop() : value === "]" ? brackets.pop() : undefined;
+      if (open !== undefined) tokens[open].close = tokens.length;
       tokens.push({ value, index: i, open });
     }
     canStartRegex = /[({[,:;=!?&|+\-*%^~<>]/.test(char);
@@ -289,11 +292,176 @@ const memberStarts = new Set(["{", "}", ",", ";", "*", "async", "static", "get",
   "abstract", "declare", "public", "private", "protected", "override"]);
 const objectStarts = new Set(["=", "(", "[", ",", "?", "return"]);
 const lineBreak = /[\r\n\u2028\u2029]/;
+const variableKeywords = new Set(["const", "let", "var"]);
+const parameterModifiers = new Set(["public", "private", "protected", "readonly", "override"]);
+const identifier = /^[A-Za-z_$][\w$]*$/;
 
-function lexicalMembers(tokens, source, filename, timeExpired) {
+function importBindsFunction(tokens, index, timeExpired) {
+  const value = i => tokens[i]?.value;
+  // TypeScript's type-only imports create no runtime binding. A default
+  // import whose local name is "type" can still have named imports after it.
+  if (value(index) === "type" && ![",", "from", "="].includes(value(index + 1))) return false;
+  if (value(index) === "Function") return true;
+  if (value(index + 1) === ",") index += 2;
+  if (value(index) === "*") return value(index + 1) === "as" && value(index + 2) === "Function";
+  if (value(index) !== "{") return false;
+  const end = tokens[index].close;
+  let specifiers = 0;
+  for (let i = index + 1; i < end;) {
+    if (++specifiers % 128 === 0 && timeExpired()) break;
+    const typeOnly = value(i) === "type" && value(i + 1) !== "as" &&
+      value(i + 1) !== "," && i + 1 < end;
+    if (typeOnly) i++;
+    const aliased = value(i + 1) === "as";
+    if (!typeOnly && value(aliased ? i + 2 : i) === "Function") return true;
+    i += aliased ? 3 : 1;
+    if (value(i++) !== ",") break;
+  }
+  return false;
+}
+
+function typeArgumentEnd(tokens, start, end, timeExpired, cache) {
+  if (cache.has(start)) return cache.get(start);
+  const starts = [start];
+  for (let i = start + 1; i < end; i++) {
+    if ((i - start) % 128 === 0 && timeExpired()) return start;
+    const { value, close } = tokens[i];
+    if (close !== undefined && close < end) { i = close; continue; }
+    if (value === "<") starts.push(i);
+    else if (value === ">" && tokens[i - 1]?.value !== "=") {
+      const open = starts.pop();
+      const next = tokens[i + 1]?.value;
+      const accepted = next === undefined || ["(", ")", "[", "]", ",", ";", "}", ".", "`"].includes(next);
+      cache.set(open, accepted ? i : open);
+      if (!starts.length) return cache.get(start);
+    } else if ((value === "=" && tokens[i + 1]?.value !== ">") ||
+        [";", ")", "]", "}", "+", "-", "%"].includes(value)) break;
+  }
+  for (const open of starts) cache.set(open, open);
+  return start;
+}
+
+// Walk binding positions in a declaration, parameter list or pattern. Type
+// annotations and initializers can refer to Function without binding it.
+function listBindsFunction(tokens, start, end, kind, typed, timeExpired, newlineBefore, annotations) {
+  const value = i => tokens[i]?.value;
+  const lists = [{ start, end, kind }];
+  const typeArguments = typed ? new Map() : null;
+  let steps = 0;
+  while (lists.length) {
+    const list = lists.pop();
+    for (let i = list.start; i < list.end;) {
+      if (steps++ % 128 === 0 && timeExpired()) return false;
+      if (value(i) === ",") { i++; continue; }
+      if (typed && list.kind === "parameters") {
+        while (parameterModifiers.has(value(i)) && identifier.test(value(i + 1) || "")) i++;
+      }
+      const rest = value(i) === "." && value(i + 1) === "." && value(i + 2) === ".";
+      if (rest) i += 3;
+      if (list.kind === "object") {
+        const keyEnd = value(i) === "[" ? tokens[i].close : i;
+        if (value(keyEnd + 1) === ":") i = keyEnd + 2;
+      }
+      const target = value(i);
+      if (target === "Function") return true;
+      if (target === "{" || (target === "[" && list.kind !== "object")) {
+        const close = tokens[i].close;
+        if (close === undefined || close >= list.end) break;
+        lists.push({ start: i + 1, end: close, kind: target === "{" ? "object" : "array" });
+        i = close + 1;
+      } else if (identifier.test(target || "")) i++;
+      else break;
+
+      if (typed && (value(i) === "?" || value(i) === "!")) i++;
+      let annotation = typed && value(i) === ":" ? i + 1 : 0;
+      let initializer = false;
+      let angles = 0;
+      if (annotation) i++;
+      for (; i < list.end; i++) {
+        if (steps++ % 128 === 0 && timeExpired()) return false;
+        const token = tokens[i];
+        const current = token.value;
+        if (annotation && current === "<") angles++;
+        else if (annotation && current === ">" && value(i - 1) !== "=" && angles) angles--;
+        else if (!angles && current === ",") break;
+        else if (!angles && current === "=" && value(i + 1) !== ">") {
+          if (annotation) annotations.set(annotation, i);
+          annotation = 0;
+          initializer = true;
+        } else if (!angles && list.kind === "variables" && (
+          [";", "}", ")"].includes(current) || (!initializer && (current === "in" || current === "of")) ||
+          (identifier.test(current) && !["as", "satisfies", "instanceof"].includes(current) && newlineBefore(i) &&
+            (identifier.test(value(i - 1) || "") || /^(?:[\d"'`]|[)\]}])/.test(value(i - 1) || "")))
+        )) break;
+        if (token.close !== undefined && token.close < list.end) i = token.close;
+        else if (typeArguments && !annotation && current === "<" && identifier.test(value(i - 1) || "")) {
+          i = typeArgumentEnd(tokens, i, list.end, timeExpired, typeArguments);
+        }
+      }
+      if (annotation) annotations.set(annotation, i);
+      if (value(i) !== ",") break;
+      i++;
+    }
+  }
+  return false;
+}
+
+function parameterList(tokens, index, typed, memberBody, typeAlias, timeExpired) {
+  const value = i => tokens[i]?.value;
+  const close = tokens[index].close;
+  if (close === undefined || close === index + 1) return false;
+  let after = close + 1;
+  if (!(value(after) === "{" || (typed && value(after) === ":") ||
+      (value(after) === "=" && value(after + 1) === ">"))) return false;
+  let head = index - 1;
+  if (typed && value(head) === ">" && value(head - 1) !== "=") {
+    let depth = 1;
+    for (head--; head >= 0 && depth; head--) {
+      if (head % 128 === 0 && timeExpired()) return false;
+      if (value(head) === ";") return false;
+      if (tokens[head].open !== undefined) { head = tokens[head].open; continue; }
+      if (value(head) === ">" && value(head - 1) !== "=") depth++;
+      if (value(head) === "<") depth--;
+    }
+    if (depth) return false;
+  }
+  if (value(head) === "catch") return value(after) === "{";
+  const functionIndex = value(head) === "function" ? head : value(head - 1) === "*" ? head - 2 : head - 1;
+  const functionHead = value(functionIndex) === "function";
+  if (functionHead && value(functionIndex - 1) === "declare") return false;
+  if (typeAlias) return false;
+  const name = value(head) || "";
+  const arrowHead = value(head - 1) !== "." && (
+    name === "async" || (name === "default" && value(head - 1) === "export") || (tokens[index].expressionStart &&
+      (head === index - 1 || !identifier.test(name) || ["return", "yield"].includes(name)))
+  );
+  const method = memberBody && (identifier.test(name) || /^(?:[\d"']|\])/.test(name)) && value(head - 1) !== ".";
+  if (!functionHead && !arrowHead && !method) return false;
+  if (typed && value(after) === ":") {
+    // A return annotation can sit between the parameter list and the body.
+    const typeStart = after + 1;
+    for (after++; after < tokens.length; after++) {
+      if (after % 128 === 0 && timeExpired()) return false;
+      if (value(after) === "{" && (after === typeStart || ["|", "&"].includes(value(after - 1))) &&
+          tokens[after].close !== undefined) {
+        after = tokens[after].close;
+        continue;
+      }
+      if (["{", "=", ";", "}", ")"].includes(value(after))) break;
+      if (tokens[after].close !== undefined) after = tokens[after].close;
+    }
+  }
+  if (value(after) === "=" && value(after + 1) === ">") return arrowHead;
+  return (functionHead || method) && value(after) === "{";
+}
+
+function lexicalMembers(tokens, source, filename, timeExpired, canBindFunction = false) {
   const definitions = new Set();
   const debuggerMembers = new Set();
   let localSelf = false;
+  let localFunction = false;
+  const annotations = canBindFunction ? new Map() : null;
+  let annotationEnd = 0;
   let webpack = false;
   const typed = /\.[cm]?tsx?$/i.test(filename);
   const braces = [];
@@ -310,7 +478,23 @@ function lexicalMembers(tokens, source, filename, timeExpired) {
     const next = value(i + 1);
     const property = previous === ".";
     // Ambient TypeScript declarations leave the runtime global in place.
-    if (!property && previous !== "declare" && ["const", "let", "var"].includes(current) && next === "self") localSelf = true;
+    if (!property && previous !== "declare" && variableKeywords.has(current) && next === "self") localSelf = true;
+
+    if (annotations?.has(i)) annotationEnd = Math.max(annotationEnd, annotations.get(i));
+    if (canBindFunction && !localFunction && i >= annotationEnd && !["interface", "type"].includes(braces.at(-1)) &&
+        !property && previous !== "#" && previous !== "declare") {
+      if (variableKeywords.has(current)) {
+        localFunction = listBindsFunction(tokens, i + 1, tokens.length, "variables", typed, timeExpired, newlineBefore, annotations);
+      } else if (current === "import") {
+        localFunction = importBindsFunction(tokens, i + 1, timeExpired);
+      } else if (current === "function" || current === "class") {
+        localFunction = value(next === "*" ? i + 2 : i + 1) === "Function";
+      } else if (current === "Function" && next === "=" && value(i + 2) === ">") {
+        localFunction = pendingBody?.kind !== "type";
+      } else if (current === "(" && parameterList(tokens, i, typed, braces.at(-1), pendingBody?.kind === "type", timeExpired)) {
+        localFunction = listBindsFunction(tokens, i + 1, tokens[i].close, "parameters", typed, timeExpired, newlineBefore, annotations);
+      }
+    }
 
     if (!property && (current === "class" && next !== ":" && next !== "(" ||
         typed && /^(?:interface|type)$/.test(current) && /^[A-Za-z_$]/.test(next || ""))) {
@@ -327,7 +511,10 @@ function lexicalMembers(tokens, source, filename, timeExpired) {
       const declaration = sameLevel && pendingBody && !pendingBody.angles &&
         (pendingBody.kind !== "type" || pendingBody.assigned);
       const object = objectStarts.has(previous) && (previous !== "return" || !newlineBefore(i));
-      braces.push(Boolean(declaration || object || (previous === ":" && braces.at(-1))));
+      const memberObject = object || (previous === ":" && braces.at(-1));
+      const parent = braces.at(-1);
+      const memberKind = ["interface", "type"].includes(parent) ? parent : "object";
+      braces.push(declaration ? pendingBody.kind : memberObject && memberKind);
       if (declaration) pendingBody = undefined;
     } else if (current === "}") braces.pop();
     if (current === "(" || current === "[") groups++;
@@ -345,7 +532,7 @@ function lexicalMembers(tokens, source, filename, timeExpired) {
     if (functionName || methodBody || typeMember) definitions.add(i);
     if (current === "__webpack_require__" && !property && previous !== "#" && (functionName || !methodBody && !typeMember)) webpack = true;
   }
-  return { definitions, debuggerMembers, localSelf, webpack };
+  return { definitions, debuggerMembers, localSelf, localFunction, webpack };
 }
 
 // Match token sequences so spaces and comments cannot turn source text into a guard.
@@ -373,7 +560,8 @@ function executableEvidence(source, electron, timeExpired, filename = "") {
   } : undefined;
   const tokens = sourceTokens(source, filename, timeExpired, { onComment });
   if (!tokens) return null;
-  const context = /eval|Function|debugger/.test(source) ? lexicalMembers(tokens, source, filename, timeExpired) : null;
+  const context = /eval|Function|debugger/.test(source)
+    ? lexicalMembers(tokens, source, filename, timeExpired, /\bFunction\b/.test(source)) : null;
   if (timeExpired()) return null;
   const value = i => tokens[i]?.value;
   // The tokenizer keeps the two punctuation marks in an optional chain separate.
@@ -438,7 +626,7 @@ function executableEvidence(source, electron, timeExpired, filename = "") {
       const receiver = value(i - 2);
       const globalMember = globalEvalReceivers.has(receiver) && value(i - 3) !== "." && value(i - 3) !== "#" &&
         !(receiver === "self" && context?.localSelf);
-      if (bare || globalMember) {
+      if (bare ? !context?.localFunction : globalMember) {
         // Preserve the anchor for the existing direct constructor form.
         const start = previous === "new" ? i - 1 : !bare && value(i - 3) === "new" ? i - 3 : i;
         dynamic.push(tokens[start].index);

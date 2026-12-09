@@ -64,6 +64,8 @@ A protected file gets a notice when the ignore rules match it and the checker ca
 
 The checker does not track scope for `self`. Declaring `const self = this` in a function also suppresses top-level `self.eval(code)` in the same file.
 
+The dynamic-code check treats bare `Function(...)` and `new Function(...)` as local calls throughout a file when it sees a `Function` parameter or a value binding from `const`, `let`, `var`, `function`, `class` or `import`. A local declaration in one scope can therefore suppress a bare global call elsewhere in the same file. Qualified calls through `window`, `globalThis`, `self` or `global` still receive the existing global receiver checks.
+
 The checker recognizes JSX text only in `.jsx` and `.tsx` files. Text between JSX tags in a `.js` file can still be counted as code.
 
 ## Optional profile: workspace

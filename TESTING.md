@@ -11,6 +11,21 @@ node --test
 
 Run from the repository root. The suite uses Node’s built-in test runner and creates its fixtures in the system temporary directory. See the dated runs below for the exact versions tested.
 
+## Project Checker Round 3a · Fix Round 1 · 0.16.0 · 2026-12-09
+
+The new [L1 regression](tests/project-round3a-local-function.test.js) failed on `15c8489`. The review fixture `function g(Function) { return Function(1) }` returned Needs attention, exit 2, with one high `dynamic-code-execution` finding. It returns Healthy, exit 0, after the fix.
+
+The regression covers parameter and declaration forms, type-only references, qualified globals and the file boundary. A local binding in one file leaves a global call in a separate file reportable. A long sequence of TypeScript comparisons before a global call also retains the finding within the scan budget.
+
+`node --test --test-reporter=tap` on Apple silicon macOS 27.2.1:
+
+| Node | Tests | Passed | Failed | Skipped |
+|---|---:|---:|---:|---:|
+| 20.20.2 | 1,291 | 1,291 | 0 | 0 |
+| 22.23.1 | 1,291 | 1,291 | 0 | 0 |
+| 24.22.1 | 1,291 | 1,291 | 0 | 0 |
+| 26.13.1 | 1,291 | 1,291 | 0 | 0 |
+
 ## Project Checker Round 3a · 0.16.0 · 2026-12-09
 
 Part A adds coverage for test code, uninspectable entries, binary-looking source, nested Electron packages, unsupported languages and unusable test scripts. Part B covers executable debug and dynamic code, command-only output, PWA artifacts, ancestor lockfiles, guarded relative loads and webpack look-alikes. The JSX and TSX apostrophe fixtures already found the intended calls at the right lines on `66f8919`.
