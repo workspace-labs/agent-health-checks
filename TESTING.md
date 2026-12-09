@@ -33,6 +33,18 @@ Final `node --test --test-reporter=tap` totals on Apple silicon macOS 27.2.1:
 
 Seven authorized project scans ran read-only, baseline and candidate in succession at the default limits. Each pair returned identical status, exit code, summary, findings, notices and file count. The checker version remains 0.14.0.
 
+### GitHub Actions for 0.14.0
+
+All nine jobs passed on commit `662289b`. Each cell shows **passed / skipped** out of 1,138 tests. [GitHub Actions run 48284123856](https://github.com/workspace-labs/agent-health-checks/actions/runs/48284123856)
+
+| System | Node 20 | Node 22 | Node 24 |
+|---|---:|---:|---:|
+| macOS | 1,138 / 0 | 1,138 / 0 | 1,138 / 0 |
+| Ubuntu Linux | 1,137 / 1 | 1,137 / 1 | 1,137 / 1 |
+| Windows | 1,115 / 23 | 1,115 / 23 | 1,115 / 23 |
+
+Ubuntu skipped the same test as for 0.13.1. Windows skipped five more link tests than for 0.13.1, because the runner cannot create the links they need: `REAL-3: a linked nested ignore file cannot exclude source`, `F3 a dangling index link does not prove the protected file is untracked`, `SRC-01 index lookup refuses a link at .git`, `SRC-01 index lookup refuses a link at .git/index` and `IMP-08 SAFE-4 a refused candidate is still unverified with a missing output package fallback`. All three Windows jobs passed the README PowerShell installation check.
+
 ## Project Checker false alarms · 0.14.0 · 2026-12-09
 
 The clean `ea6c0ba` baseline passed all 986 original tests on Node 20.20.2. The staged Part A suite passed 1,040 tests and the staged Part B suite passed 1,058, both on Node 20.20.2. The final matrix ran `node --test --test-reporter=tap` on Apple silicon macOS 27.2.1.
