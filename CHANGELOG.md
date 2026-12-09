@@ -8,7 +8,10 @@
 - Binary sniffing keeps the 8,000-byte window for extensionless files and the 8,192-byte window for files with an extension. Binary bytes no longer consume the text budget. Added media and compiled-file extensions and other detected binaries now contribute size markers, which can change fingerprints and finding IDs.
 - Build patterns use bounded matching. Unsupported patterns cannot establish what gets packaged. Import scanning checks the deadline inside each source and retains literal imports after comments.
 - Both checkers ship a local CommonJS marker for use under an ES-module parent. The Project Checker keeps its verdict exit code if a stdout reader closes early.
-- The source-policy tests admit `process.cpuUsage()` for the CPU clock and an error listener on stdout for closed pipes.
+- The source-policy tests admit `process.cpuUsage()` for the CPU clock and an error listener on stdout for closed pipes. Only the home guard may read `HOME` and `USERPROFILE` directly.
+- The home guard compares directory device and inode, including backing-volume aliases. A missing home setting falls back to account information. On Windows the resolved home drive is refused and other drive roots are accepted. If home cannot be resolved, the notice explains that every drive root is still refused.
+- The checker applies at most 1,000 rule lines per ignore file. It discloses skipped lines and leaves paths visible when omitted rules might re-include them.
+- Terminal output quotes project values, escapes hidden characters and shortens long lines. JSON findings and their IDs keep the original wording. The guide and README identify the agent as the enforcer of the trusted-copy rule.
 
 ## [0.14.0] - 2026-12-09
 

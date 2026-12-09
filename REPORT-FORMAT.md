@@ -111,7 +111,7 @@ Healthy and Watch exit 0. Needs attention exits 2. An inaccessible or refused fo
 
 The supported package declaration `projectDoctor.intentionalLargeAssets` keeps its original key for compatibility with existing manifests and the owner’s app.
 
-**Coverage in 0.8.0.** The optional module property `profile: "workspace"` enables the same layout rules as the CLI. An unknown module profile returns Unavailable and names the value. Both entry points refuse the real home folder, ancestors of home and filesystem roots before listing them.
+**Coverage in 0.8.0.** The optional module property `profile: "workspace"` enables the same layout rules as the CLI. An unknown module profile returns Unavailable and names the value. Both entry points refuse the home directory and its ancestors by directory identity, including the volume that holds home. On Windows, this includes the resolved home drive and accepts other drive roots. When home cannot be resolved, the checker still refuses filesystem roots (every drive root on Windows) and reports a non-actionable `home-not-resolved` notice.
 
 | Finding code | Severity and confidence | Exact message |
 |---|---|---|
@@ -120,7 +120,7 @@ The supported package declaration `projectDoctor.intentionalLargeAssets` keeps i
 
 Both findings point to `.`. A single source uses `1 JavaScript or TypeScript source file was not read: <path>`. Paths are sorted and comma-separated. More than five append ` and <m> more` after the fifth. The count covers identified eligible files. A deadline can prevent discovery of additional paths. File slots and text bytes go to the root `package.json` first, then runtime source: files at the project root, files under the root `src/`, and other source files, in path order within each group. Other package and manifest files come next and all remaining files come last. Traversal metadata needed to identify exclusions has a separate budget.
 
-Unavailable findings use the impact `The checker cannot inspect or verify this folder.` and verification instruction `Check that --path names an existing folder you can read.`. An oversized file, binary file or unresolved link produces a notice for that skip. Independent rules can still identify a large asset or unread source. The terminal groups findings by code, protects high-severity groups and places unread source immediately after them. JSON retains each finding.
+Unavailable findings use the impact `The checker cannot inspect or verify this folder.` and verification instruction `Check that --path names an existing folder you can read.`. An oversized file, binary file or unresolved link produces a notice for that skip. Independent rules can still identify a large asset or unread source. The terminal groups findings by code, protects high-severity groups and places unread source immediately after them. JSON retains each finding. The terminal quotes project-provided values within messages, escapes hidden controls and cuts lines after 300 characters with a reference to the full JSON text.
 
 **CommonJS exports.** `auditProject`, `collectProject`, `humanReport`, `isIntentionalReferenceData` and `resolveFinding` are synchronous functions. The module also exports the `DEFAULT_LIMITS` object. A successful `resolveFinding(report, { digest, findingId })` returns `{ report, finding }`. An unmatched digest or ID returns `null`.
 

@@ -47,6 +47,8 @@ Every project report counts the JavaScript and TypeScript files its code rules e
 
 Both checkers live in [`skills/`](skills). They are plain Node scripts — no dependencies, no install step, no network access. Use a trusted clone outside the project you check.
 
+The Project Checker script does not check where its own file is. Only the agent enforces the rule that the scanner must be outside the project.
+
 ```bash
 git clone https://github.com/workspace-labs/agent-health-checks.git
 cd agent-health-checks

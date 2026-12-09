@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { pathNotice } = require("./project-report");
+const { pathNotice, withProjectText, withTerminalText, quoteProjectValue } = require("./project-report");
 const { projectContext } = require("./project-context");
 const { createIgnoreRules } = require("./project-ignore");
 const { scanBudget } = require("./project-budget");
@@ -165,9 +165,9 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
     notices.push(pathNotice(rel, {
       code: resolutionCode ? "symlink-unresolved" : escaped ? "symlink-escape" : "symlink-skipped",
       ...(real && !escaped ? { actionable: false, classification: "in-project-symlink" } : {}),
-      message: resolutionCode
-        ? `Skipped unresolved symlink (${resolutionCode}): ${rel}`
-        : escaped ? `Refused symlink escaping the project: ${rel}` : `Skipped symlink: ${rel}`,
+      message: name => resolutionCode
+        ? `Skipped unresolved symlink (${resolutionCode}): ${name}`
+        : escaped ? `Refused symlink escaping the project: ${name}` : `Skipped symlink: ${name}`,
     }));
   }
 
@@ -200,7 +200,9 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
     } catch (error) {
       const rel = displayPath(root, dir);
       incompleteDirectories.add(rel);
-      notices.push(pathNotice(rel, { code: "unreadable-directory", message: `Could not read ${rel}: ${error.message}` }));
+      notices.push(pathNotice(rel, withProjectText({ code: "unreadable-directory" }, format => ({
+        message: `Could not read ${format(rel)}: ${format(error.message)}`,
+      }))));
       return;
     }
     const rootLevel = dir === root;
@@ -225,7 +227,7 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
       if (profile === "workspace" && entry.isFile() && !protectedFile && WORKSPACE_ARTIFACT_FILE.test(entry.name)) {
         notices.push(pathNotice(rel, {
           code: "workspace-artifact-excluded",
-          message: `Excluded Workspace artifact file ${rel}; it was not scanned as shipped project source.`,
+          message: name => `Excluded Workspace artifact file ${name}; it was not scanned as shipped project source.`,
           actionable: false,
           classification: "workspace-editor-backup",
         }));
@@ -264,14 +266,14 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
         }
         const excluded = ignored ? null : artifactContext().excludedDirectory(rel);
         if (excluded) {
-          notices.push(pathNotice(rel, { code: "project-artifact-excluded", message: `Excluded ${rel}: ${excluded.reason}.`, actionable: false, classification: excluded.classification }));
+          notices.push(pathNotice(rel, { code: "project-artifact-excluded", message: name => `Excluded ${name}: ${excluded.reason}.`, actionable: false, classification: excluded.classification }));
           continue;
         }
         const artifactClassification = profile === "workspace" && WORKSPACE_ARTIFACT_DIRS.get(name);
         if (artifactClassification) {
           notices.push(pathNotice(rel, {
             code: "workspace-artifact-excluded",
-            message: `Excluded Workspace artifact folder ${rel}; its contents were not scanned as shipped project source.`,
+            message: name => `Excluded Workspace artifact folder ${name}; its contents were not scanned as shipped project source.`,
             actionable: false,
             classification: artifactClassification,
           }));
@@ -296,7 +298,7 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
   }
 
   function binaryNotice(rel) {
-    notices.push(pathNotice(rel, { code: "binary-source-skipped", message: `Skipped ${rel} because it looks binary.`, actionable: false }));
+    notices.push(pathNotice(rel, { code: "binary-source-skipped", message: name => `Skipped ${name} because it looks binary.`, actionable: false }));
   }
 
   function recordOversized(file, size, binary = false, incompletePrefix = false) {
@@ -305,10 +307,10 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
       binaryNotice(rel);
     } else {
       const reference = isIntentionalReferenceData(rel);
-      const message = `Skipped ${rel}; it exceeds ${limits.maxFileBytes} bytes.`;
+      const qualifier = incompletePrefix ? " The byte budget ended before its type could be determined." : "";
       notices.push(pathNotice(rel, {
         code: "oversized-text",
-        message: incompletePrefix ? message + " The byte budget ended before its type could be determined." : message,
+        message: name => `Skipped ${name}; it exceeds ${limits.maxFileBytes} bytes.${qualifier}`,
         actionable: !reference,
         ...(incompletePrefix ? {} : { classification: reference ? "reference-data" : "unclassified-text" }),
       }));
@@ -356,10 +358,9 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
       // A name independently protected as .env.* stays unopened.
       const keyDocument = !textFull && /\.key$/i.test(rel) && !/(?:^|\/)\.env\./i.test(rel) &&
         hasZipSignature(absolute, stat, timeExpired);
-      if (keyDocument) notices.push({
+      if (keyDocument) notices.push(withProjectText({
         code: "zip-key-document", actionable: false,
-        message: `Skipped ${rel}: ZIP-format .key document.`,
-      });
+      }, format => ({ message: `Skipped ${format(rel)}: ZIP-format .key document.` })));
       files.push({ rel, absolute, size: stat.size, secret: !keyDocument, keyDocument, binary: true, skipped: true,
         text: "", digest: `${keyDocument ? "binary" : "secret"}:${stat.size}` });
       continue;
@@ -440,16 +441,18 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
     } catch (error) {
       if (unread.delete(rel)) failedSources.add(rel);
       if (rel === "package.json") packageReadError = ["EACCES", "EPERM"].includes(error?.code) ? "access was denied" : "the file read failed";
-      notices.push(pathNotice(rel, { code: "unreadable-file", message: `Could not read ${rel}.` }));
+      notices.push(pathNotice(rel, { code: "unreadable-file", message: name => `Could not read ${name}.` }));
     } finally {
       totalBytes += charged;
       if (fd !== undefined) fs.closeSync(fd);
     }
   }
-  if (nestedPackages.length) notices.push({
-    code: "nested-packages-not-judged", actionable: false,
-    message: `Nested packages were not judged: ${nestedPackages.sort().join(", ")}.`,
-  });
+  if (nestedPackages.length) {
+    nestedPackages.sort();
+    notices.push(withProjectText({ code: "nested-packages-not-judged", actionable: false }, format => ({
+      message: `Nested packages were not judged: ${nestedPackages.map(format).join(", ")}.`,
+    })));
+  }
   for (const [folders, code, label] of [
     [excludedFolders, "folders-not-judged", "Code rules excluded"],
     [ignoredFolders, "git-ignored-folders", "Git ignore rules excluded"],
@@ -458,16 +461,23 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
     const paths = [...folders].sort();
     const displayed = code === "git-ignored-folders" ? paths.slice(0, 20) : paths;
     const rest = displayed.length === paths.length ? "" : `, and ${paths.length - displayed.length} more`;
-    notices.push({
+    notices.push(withProjectText({
       code, actionable: false,
-      message: `${label} ${folders.size} folder${folders.size === 1 ? "" : "s"}: ${displayed.join(", ")}${rest}.`,
-    });
+    }, format => ({
+      message: `${label} ${folders.size} folder${folders.size === 1 ? "" : "s"}: ${displayed.map(format).join(", ")}${rest}.`,
+    })));
   }
   const unappliedLines = ignoreRules.unappliedLines;
   if (unappliedLines.length) {
-    const lines = unappliedLines.map(({ file, line, pattern }) => `${JSON.stringify(file)}:${line} ${JSON.stringify(pattern)}`);
-    notices.push({ code: "ignore-lines-not-applied", actionable: false,
-      message: `Broad Git ignore lines not applied to folders: ${lines.join(", ")}.` });
+    const message = format => `Broad Git ignore lines not applied to folders: ${unappliedLines.map(({ file, line, pattern }) => `${format(file)}:${line} ${format(pattern)}`).join(", ")}.`;
+    notices.push(withTerminalText({ code: "ignore-lines-not-applied", actionable: false, message: message(JSON.stringify) },
+      { message: message(quoteProjectValue) }));
+  }
+  for (const { file, skipped } of ignoreRules.overLimitFiles) {
+    const count = skipped.toLocaleString("en-US");
+    notices.push(withProjectText({ code: "ignore-lines-not-applied", actionable: false }, format => ({
+      message: `${count} ${skipped === 1 ? "line" : "lines"} past the 1,000-line limit in ${format(file)}`,
+    })));
   }
   files.sort((a, b) => compareNames(a.rel, b.rel));
   const limitNotice = budget.notice();

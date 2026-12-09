@@ -11,6 +11,27 @@ node --test
 
 Run from the repository root. The suite uses Node’s built-in test runner and creates its fixtures in the system temporary directory. See the dated runs below for the exact versions tested.
 
+## Project Checker Round 2 · 0.15.0 · 2026-12-09
+
+Tests ran on Apple silicon macOS 27.2.1 using `node --test --test-reporter=tap`. Each local run had an outer 30-minute watchdog. CI also caps each job at 30 minutes. Node 20 and 22 can occasionally leave their test runner spinning at full CPU. The runner itself causes that stall.
+
+| Node | Tests | Passed | Failed | Skipped |
+|---|---:|---:|---:|---:|
+| 20.20.2 | 1,177 | 1,177 | 0 | 0 |
+| 22.23.1 | 1,177 | 1,177 | 0 | 0 |
+| 24.22.1 | 1,177 | 1,177 | 0 | 0 |
+| 26.13.1 | 1,177 | 1,177 | 0 | 0 |
+
+The exact `21ff79b` baseline failed 34 of the 38 new Round 2 fixture tests. Four controls passed, including the documented defaults. The failures were R1 (four), R2 (one), R3 (four), R4 (three), R5 (one), R6 (one), R7 (two), R8 (two), R9 (two), R10 (three), R11 (two), R12 (three), R13 (two), R14 (three), and R15 (one). A separate source-policy test covers the two approved home environment reads and rejects other variables, indirect reads and writes.
+
+- Three trees each ran 16 times with eight active CPU workers. The candidate matched its idle status, exit code, digest and finding IDs in all 48 runs. The two review fixtures kept Needs attention and identified the file and CPU bounds. The 1,539-file control stayed Healthy and complete. Under load the baseline read zero files in both review fixtures, and its REAL-1 result changed from Needs attention to Watch. The CPU workers were stopped after the run.
+- Four incomplete-scan controls each retained a proven broken import and exited 2. The file, byte, CPU and wall limits each appeared under the status. Both early time-stop controls exited 1 with Unavailable and a diagnostic explaining that no file was judged.
+- The unsafe-input benchmark for SAFE-1 took 58.19 CPU ms and the 512 KiB import fixture took 109.19 CPU ms. The baseline outputs had not started at the respective 8-second and 12-second watchdog cutoffs. The 20,000-line ignore fixture fell from 563.20 to 299.66 CPU ms and disclosed the 19,000 omitted lines.
+- Both checkers started under an ES-module parent and neither of the CommonJS marker files produced a new Skills Checker finding. The macOS home spellings were refused before listing, an alias inside home was scanned, and a missing home setting left a normal scratch scan available. Windows drive selection was exercised with mocked directory identities. Large closed-pipe reports kept exits 0 and 2 and had empty stderr.
+- All seven read-only project pairs preserved the verdict, exit code, summary, file count and finding evidence. The candidate scans all completed. Additional binary size markers changed three project digests and consequently three existing finding IDs. No finding evidence was added or removed.
+
+Hosted CI and native Linux and Windows runs were outside this local verification.
+
 ## Project Checker Round 1 · Fix Round 1 · 0.14.0 · 2026-12-09
 
 On `04b9c27`, 27 of the 38 new tests failed as expected and 11 controls passed.

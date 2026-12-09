@@ -2,9 +2,8 @@
 "use strict";
 
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
-const { collectProject, compareNames, inside, hash, isIntentionalReferenceData,
+const { collectProject, compareNames, hash, isIntentionalReferenceData,
   SOURCE_EXT, isRuntimeSource, isNonProductionSource } = require("./project-collection");
 const { electronRules, executableEvidence, isExplicitNodeCli } = require("./source-evidence");
 const { createPathProbe, resolveNodeEntry } = require("./project-paths");
@@ -14,7 +13,9 @@ const { isBundledSource, bundledSourceNotices } = require("./bundled-source");
 const { readGitTrackedPaths } = require("./git-index");
 const { scanBudget } = require("./project-budget");
 const { parsePackage } = require("./package-text");
-const { pathNotice, groupPathNotices, humanReport } = require("./project-report");
+const { pathNotice, groupPathNotices, humanReport, quoteProjectValue,
+  withProjectText, withTerminalText, carryTerminalText } = require("./project-report");
+const { resolveHome, refusesRoot } = require("./project-home");
 
 const CHECKER_VERSION = "0.15.0";
 const DEFAULT_LIMITS = Object.freeze({
@@ -131,6 +132,10 @@ function configuredBuildIcon(pkg, fileSet) {
   return candidates.find((candidate) => fileSet.has(candidate)) || "";
 }
 
+function assetReason(classification, prefix, value) {
+  return { classification, reason: `${prefix} '${value}'`, terminalReason: `${prefix} ${quoteProjectValue(value)}` };
+}
+
 function classifyIntentionalLargeAsset(file, pkg, fileSet, timeExpired) {
   const rel = file.rel;
   // Collected entries are lstat-proven regular files inside the canonical project
@@ -144,14 +149,14 @@ function classifyIntentionalLargeAsset(file, pkg, fileSet, timeExpired) {
   }
   const icon = configuredBuildIcon(pkg, fileSet);
   if (icon && rel === icon) {
-    return { classification: "declared-build-icon", reason: `declared by package.json build icon '${icon}'` };
+    return assetReason("declared-build-icon", "declared by package.json build icon", icon);
   }
 
   if (icon) {
     const parsedIcon = path.posix.parse(icon);
     const iconsetPrefix = path.posix.join(parsedIcon.dir, parsedIcon.name + ".iconset") + "/";
     if (rel.startsWith(iconsetPrefix)) {
-      return { classification: "icon-generation-source", reason: `belongs to the source iconset for declared build icon '${icon}'` };
+      return assetReason("icon-generation-source", "belongs to the source iconset for declared build icon", icon);
     }
   }
 
@@ -162,7 +167,7 @@ function classifyIntentionalLargeAsset(file, pkg, fileSet, timeExpired) {
     for (const ext of [".png", ".jpg", ".jpeg", ".webp"]) {
       const sibling = path.posix.join(parsedFile.dir, stem + ext);
       if (fileSet.has(sibling) && packaged.has(sibling)) {
-        return { classification: "packaged-source-master", reason: `has packaged optimized sibling '${sibling}'` };
+        return assetReason("packaged-source-master", "has packaged optimized sibling", sibling);
       }
     }
   }
@@ -174,7 +179,7 @@ function classifyIntentionalLargeAsset(file, pkg, fileSet, timeExpired) {
       const sourceDir = path.posix.join(path.posix.dirname(archiveDir), dirName.slice(0, -5), parsedFile.name);
       const sourcePrefix = sourceDir + "/";
       if ([...fileSet].some((candidate) => candidate.startsWith(sourcePrefix))) {
-        return { classification: "distribution-archive", reason: `has unpacked source sibling '${sourceDir}'` };
+        return assetReason("distribution-archive", "has unpacked source sibling", sourceDir);
       }
     }
   }
@@ -204,7 +209,7 @@ function makeFinding(reportDigest, data) {
     recommendation: String(data.recommendation || "Confirm the evidence and choose the smallest safe change."),
   };
   finding.id = hash(JSON.stringify({ reportDigest, ...finding })).slice(0, 24);
-  return finding;
+  return carryTerminalText(data, finding);
 }
 
 function coverageNotice(count, languages = []) {
@@ -228,10 +233,11 @@ function anyProjectFile(names, fileSet, root, probe) {
 function missingAfterCheck(found, subject, collected, incomplete = false, entry) {
   if (found === true) return false;
   if (found === false && !incomplete) return true;
-  const notice = {
-    code: "file-not-checked", actionable: false,
-    message: `${subject} was not checked because the scan was incomplete or the path could not be verified.`,
-  };
+  const unchecked = value => `${value} was not checked because the scan was incomplete or the path could not be verified.`;
+  const fields = { code: "file-not-checked", actionable: false };
+  const notice = typeof subject === "function"
+    ? withProjectText(fields, format => ({ message: unchecked(subject(format)) }))
+    : { ...fields, message: unchecked(subject) };
   collected.notices.push(entry === undefined ? notice : pathNotice(entry, notice));
   return false;
 }
@@ -240,12 +246,12 @@ function missingPackageEntry(entry, field, root, probe, collected, missingOutput
   const absolute = path.resolve(root, entry);
   const found = probe ? resolveNodeEntry(absolute, probe) : null;
   if (found === true) return false;
-  const subject = `package.json ${field} entry ${entry}`;
+  const subject = format => `package.json ${field} entry ${format(entry)}`;
   const missingOutput = found === false ? missingOutputFolder(absolute) : "";
   if (missingOutput) {
     collected.notices.push(pathNotice(entry, {
       code: "package-entry-not-built", actionable: false,
-      message: `${subject}: not built yet, cannot confirm.`,
+      message: value => `package.json ${field} entry ${value}: not built yet, cannot confirm.`,
     }));
     return false;
   }
@@ -317,13 +323,13 @@ function reportVerdict(rawFindings, notices, reportDigest) {
   const evidence = rawFindings.slice();
   for (const notice of notices) {
     if (notice.actionable === false || notice.code === "oversized-text" || notice.code === "symlink-unresolved") continue;
-    evidence.push({
+    evidence.push(carryTerminalText(notice, {
       code: notice.code, category: "coverage", severity: notice.code === "symlink-escape" ? "medium" : "low", confidence: notice.code === "symlink-escape" ? "likely" : "recommendation",
       message: notice.message, file: ".", line: 1,
       impact: "The static report does not cover every item in the project tree.",
       verify: "Review the skipped or bounded area separately if it is relevant.",
       recommendation: "Keep scan exclusions intentional and use an approved focused check when stronger coverage is needed.",
-    });
+    }));
   }
 
   const severityRank = { critical: 0, high: 1, medium: 2, low: 3 };
@@ -351,15 +357,16 @@ function auditProject(options = {}) {
   const timeExpired = () => budget.expired();
   const projectId = String(options.projectId || path.basename(requested));
   const projectName = String(options.projectName || projectId);
-  function unavailable(reason, code = "project-unavailable") {
+  function unavailable(reason, code = "project-unavailable", terminalReason = reason) {
     const reportDigest = hash(`unavailable:${requested}:${reason}`);
-    const finding = makeFinding(reportDigest, {
+    const message = detail => code === "project-root-refused" ? detail : `Project root is unavailable: ${detail}`;
+    const finding = makeFinding(reportDigest, withTerminalText({
       code, category: "structure", severity: "high", confidence: "confirmed",
-      message: code === "project-root-refused" ? reason : `Project root is unavailable: ${reason}`, file: ".", line: 1,
+      message: message(reason), file: ".", line: 1,
       impact: "The checker cannot inspect or verify this folder.",
       verify: "Check that --path names an existing folder you can read.",
       recommendation: "Correct the project path or restore access, then scan again.",
-    });
+    }, { message: message(terminalReason) }));
     return {
       schemaVersion: 1, checkerVersion: CHECKER_VERSION, readOnly: true, projectId, projectName, root: requested,
       digest: reportDigest, status: "Unavailable", statusKey: "unavailable", stack: ["Unknown"],
@@ -371,8 +378,10 @@ function auditProject(options = {}) {
   }
 
   if (options.profile !== undefined && options.profile !== "workspace") {
-    return unavailable("Unknown profile: " + String(options.profile));
+    return unavailable("Unknown profile: " + String(options.profile), "project-unavailable",
+      "Unknown profile: " + quoteProjectValue(options.profile));
   }
+  const home = resolveHome(timeExpired);
   let root = requested;
   let rootEntries = [];
   try {
@@ -381,20 +390,16 @@ function auditProject(options = {}) {
       if (!stat.isDirectory()) throw new Error("Target is not a directory");
     }
     if (!timeExpired()) root = fs.realpathSync(requested);
-    if (!timeExpired()) {
-      // Compare native spellings for refusal while preserving the scan and report path.
-      const nativeRoot = fs.realpathSync.native(root);
-      if (!timeExpired() && (nativeRoot === path.parse(nativeRoot).root ||
-          inside(nativeRoot, fs.realpathSync.native(os.homedir())))) {
-        return unavailable("This folder is too broad to audit. Name the project folder itself.", "project-root-refused");
-      }
+    if (!timeExpired() && refusesRoot(root, home, timeExpired)) {
+      return unavailable("This folder is too broad to audit. Name the project folder itself.", "project-root-refused");
     }
     if (!timeExpired()) rootEntries = fs.readdirSync(root, { withFileTypes: true });
   } catch (error) {
-    return unavailable(error.message);
+    return unavailable(error.message, "project-unavailable", error.code ? quoteProjectValue(error.message) : error.message);
   }
 
   const collected = collectProject(root, limits, rootEntries, started, options.profile, budget);
+  if (home.notice) collected.notices.push(home.notice);
   // This notice is emitted from the final budget state after the rules pass.
   const collectionLimit = collected.notices.findIndex(item => item.code === "scan-limit");
   if (collectionLimit >= 0) collected.notices.splice(collectionLimit, 1);
@@ -411,14 +416,15 @@ function auditProject(options = {}) {
   if (collected.unreadSources.length) {
     const unread = collected.unreadSources;
     const remaining = unread.length > 5 ? ` and ${unread.length - 5} more` : "";
-    add({
+    add(withProjectText({
       code: "source-not-read", category: "coverage", severity: "medium", confidence: "recommendation",
       file: ".", line: 1,
-      message: `${unread.length} JavaScript or TypeScript source file${unread.length === 1 ? " was" : "s were"} not read: ${unread.slice(0, 5).join(", ")}${remaining}`,
       impact: "Source checks could miss problems in these files.",
       verify: "Review the listed files and the scan limits.",
       recommendation: "Raise the relevant limit or check a smaller project folder.",
-    });
+    }, format => ({
+      message: `${unread.length} JavaScript or TypeScript source file${unread.length === 1 ? " was" : "s were"} not read: ${unread.slice(0, 5).map(format).join(", ")}${remaining}`,
+    })));
   }
 
   const manifestProblem = collected.packageReadError || packageFile?.packageProblem;
@@ -435,12 +441,12 @@ function auditProject(options = {}) {
     impact: "Package checks could not use the root metadata.", verify: "Check the structure of package.json.",
     recommendation: "Review the metadata and rerun the project check.",
   });
-  else if (parsed.error) add({
+  else if (parsed.error) add(withProjectText({
     code: "malformed-package-json", category: "structure", severity: "high", confidence: "confirmed",
-    message: `package.json is not valid JSON: ${parsed.error.message}`, file: "package.json", line: 1,
+    file: "package.json", line: 1,
     impact: "Package tooling cannot reliably read the project metadata.",
     verify: "Parse package.json with a JSON parser.", recommendation: "Correct only the malformed JSON, then re-run the scan and package checks.",
-  });
+  }, format => ({ message: `package.json is not valid JSON: ${format(parsed.error.message)}` })));
 
   const pkg = parsed.value;
   const importContext = importProjectContext({ pkg, fileMap, rootEntries, timeExpired });
@@ -459,25 +465,28 @@ function auditProject(options = {}) {
 
   if (pkg) {
     const main = typeof pkg.main === "string" ? pkg.main.replace(/^\.\//, "") : "";
-    if (main && missingPackageEntry(main, "main", root, timeExpired() ? null : probe, collected, missingOutputFolder)) add({
+    if (main && missingPackageEntry(main, "main", root, timeExpired() ? null : probe, collected, missingOutputFolder)) add(withProjectText({
       code: "missing-package-entry", category: "bug", severity: "high", confidence: "confirmed",
-      message: `package.json declares a missing main entry: ${main}`, file: "package.json", line: lineAt(packageFile.text, packageFile.text.indexOf('"main"')),
+      file: "package.json", line: lineAt(packageFile.text, packageFile.text.indexOf('"main"')),
       impact: "Node or Electron cannot launch through the declared package entry.",
-      verify: `Confirm that ${main} is absent with the same filename and case.`,
       recommendation: "Restore the entry file or correct the package main field.",
-    });
+    }, format => ({
+      message: `package.json declares a missing main entry: ${format(main)}`,
+      verify: `Confirm that ${format(main)} is absent with the same filename and case.`,
+    })));
     const bins = typeof pkg.bin === "string" ? [pkg.bin]
       : pkg.bin && typeof pkg.bin === "object" && !Array.isArray(pkg.bin) ? Object.values(pkg.bin) : [];
     const binEntries = new Set(bins.filter(value => typeof value === "string").map(value => value.replace(/^\.\//, "")));
     for (const entry of binEntries) {
-      if (entry && missingPackageEntry(entry, "bin", root, timeExpired() ? null : probe, collected, missingOutputFolder)) add({
+      if (entry && missingPackageEntry(entry, "bin", root, timeExpired() ? null : probe, collected, missingOutputFolder)) add(withProjectText({
         code: "missing-package-bin", category: "bug", severity: "high", confidence: "confirmed",
-        message: `package.json declares a missing bin entry: ${entry}`,
         file: "package.json", line: lineAt(packageFile.text, packageFile.text.indexOf('"bin"')),
         impact: "The declared command may fail to launch after installation.",
-        verify: `Confirm that ${entry} is absent with the same filename and case.`,
         recommendation: "Restore the command file or correct the package bin field.",
-      });
+      }, format => ({
+        message: `package.json declares a missing bin entry: ${format(entry)}`,
+        verify: `Confirm that ${format(entry)} is absent with the same filename and case.`,
+      })));
     }
     const scripts = pkg.scripts || {};
     const testScript = typeof scripts.test === "string" ? scripts.test.trim() : "";
@@ -519,7 +528,7 @@ function auditProject(options = {}) {
     if (timeExpired()) break;
     const literals = [...relativeImportLiterals(file.text, file.rel, timeExpired)];
     if (timeExpired()) {
-      missingAfterCheck(null, `Relative imports in ${file.rel}`, collected);
+      missingAfterCheck(null, format => `Relative imports in ${format(file.rel)}`, collected);
       break;
     }
     const reportedThrough = new Map();
@@ -529,8 +538,10 @@ function auditProject(options = {}) {
       if (index < (reportedThrough.get(base) ?? 0)) continue;
       const resolved = reanchored ? null : resolveRelativeImport(file, base);
       if (resolved === null) {
-        if (timeExpired()) missingAfterCheck(null, `Relative import ${spelling} in ${file.rel}`, collected);
-        collected.notices.push({ code: "import-not-checked", actionable: false, message: `Could not check relative import ${spelling} in ${file.rel}.` });
+        if (timeExpired()) missingAfterCheck(null, format => `Relative import ${format(spelling)} in ${format(file.rel)}`, collected);
+        collected.notices.push(withProjectText({ code: "import-not-checked", actionable: false }, format => ({
+          message: `Could not check relative import ${format(spelling)} in ${format(file.rel)}.`,
+        })));
         continue;
       }
       if (resolved === true) continue;
@@ -541,10 +552,9 @@ function auditProject(options = {}) {
         continue;
       }
       if (optional) {
-        collected.notices.push({
+        collected.notices.push(withProjectText({
           code: "import-optional-absent", actionable: false,
-          message: `Optional import ${spelling} in ${file.rel} is absent (guarded load).`,
-        });
+        }, format => ({ message: `Optional import ${format(spelling)} in ${format(file.rel)} is absent (guarded load).` })));
         continue;
       }
       if (brokenImports === importLimit) {
@@ -554,22 +564,21 @@ function auditProject(options = {}) {
       brokenImports++;
       const lineEnd = file.text.indexOf("\n", index);
       reportedThrough.set(base, lineEnd < 0 ? file.text.length : lineEnd);
-      add({
+      add(withProjectText({
         code: "broken-relative-import", category: "bug", severity: "high", confidence: "confirmed",
-        message: `Relative import does not resolve: ${spelling}`, file: file.rel, line: lineAt(file.text, index),
+        file: file.rel, line: lineAt(file.text, index),
         impact: "The importing module may fail to build or load.",
         verify: "Resolve the import with the project compiler and confirm filename case on disk.",
         recommendation: "Correct the import path or restore the missing module without changing unrelated imports.",
-      });
+      }, format => ({ message: `Relative import does not resolve: ${format(spelling)}` })));
     }
     if (!timeExpired()) importExaminedSources.add(file.rel);
   }
   for (const [folder, { count, file, line }] of importsAwaitingOutput) {
     const imports = count === 1 ? "relative import points" : "relative imports point";
-    collected.notices.push({
+    collected.notices.push(withProjectText({
       code: "import-not-built", actionable: false,
-      message: `${count} ${imports} into ${folder}/, which is not built or installed yet; cannot confirm. First: ${file}:${line}.`,
-    });
+    }, format => ({ message: `${count} ${imports} into ${format(folder + "/")}, which is not built or installed yet; cannot confirm. First: ${format(file)}:${line}.` })));
   }
 
   if (stack.includes("PWA")) {
@@ -591,25 +600,27 @@ function auditProject(options = {}) {
   const quietPaths = new Set(ignoredFiles.map(file => file.rel));
   if (ignoredFiles.length) {
     const noun = ignoredFiles.length === 1 ? "file" : "files";
-    collected.notices.push({
+    collected.notices.push(withProjectText({
       code: "secret-file-ignored", actionable: false,
-      message: `${ignoredFiles.length} protected ${noun} ignored by Git and not tracked; contents were not read: ${[...quietPaths].join(", ")}.`,
-    });
+    }, format => ({
+      message: `${ignoredFiles.length} protected ${noun} ignored by Git and not tracked; contents were not read: ${[...quietPaths].map(format).join(", ")}.`,
+    })));
   }
   const secretFiles = protectedFiles.filter(file => !quietPaths.has(file.rel));
   const benignNames = secretFiles.every(file => [".npmrc", "debug.keystore"].includes(path.posix.basename(file.rel)));
   const hasNpmrc = secretFiles.some(file => path.posix.basename(file.rel).toLowerCase() === ".npmrc");
-  if (secretFiles.length) add({
+  if (secretFiles.length) add(withProjectText({
     code: "secret-files-present", category: "security", severity: benignNames ? "medium" : "high", confidence: "likely",
     message: `${secretFiles.length} secret-like file${secretFiles.length === 1 ? " is" : "s are"} present in the project tree; contents were not read.`, file: secretFiles[0].rel, line: 1,
     impact: "Secrets may be copied, committed, packaged, or exposed accidentally.",
+    recommendation: "Keep secrets outside distributable source and document safe local configuration.",
+  }, format => ({
     verify: "Confirm ignore rules and version-control status without printing secret values. " +
       "The checker protects a fixed list of file names. Other secret files, such as a randomly named cloud service-account key, " +
       "are read as ordinary text and are never reported as secret files." +
       (hasNpmrc ? " An .npmrc can hold a registry token." : "") +
-      (secretFiles.length > 1 ? ` Files: ${secretFiles.map(file => file.rel).join(", ")}.` : ""),
-    recommendation: "Keep secrets outside distributable source and document safe local configuration.",
-  });
+      (secretFiles.length > 1 ? ` Files: ${secretFiles.map(file => format(file.rel)).join(", ")}.` : ""),
+  })));
 
   const largeFiles = collected.files.filter((file) => file.size > 1024 * 1024 && !file.secret && !file.keyDocument).sort((a, b) => b.size - a.size || compareNames(a.rel, b.rel));
   const oversized = [];
@@ -625,27 +636,32 @@ function auditProject(options = {}) {
     if (classification) intentionalLarge.push({ file, ...classification });
     else oversized.push(file);
   }
-  if (nonProductionLarge.length) collected.notices.push({
+  if (nonProductionLarge.length) collected.notices.push(withProjectText({
     code: "non-production-large-asset",
-    message: `Excluded ${nonProductionLarge.length} file${nonProductionLarge.length === 1 ? "" : "s"} over 1 MiB under non-production trees (scratch demos and skill templates); largest is ${nonProductionLarge[0].rel} (${formatMiB(nonProductionLarge[0].size)}).`,
+    message: "",
     actionable: false,
     classification: "non-production-tree",
-  });
+  }, format => ({
+    message: `Excluded ${nonProductionLarge.length} file${nonProductionLarge.length === 1 ? "" : "s"} over 1 MiB under non-production trees (scratch demos and skill templates); largest is ${format(nonProductionLarge[0].rel)} (${formatMiB(nonProductionLarge[0].size)}).`,
+  })));
   for (const item of intentionalLarge.sort((a, b) => compareNames(a.file.rel, b.file.rel))) {
-    collected.notices.push(pathNotice(item.file.rel, {
+    const retained = (name, reason) => `Retained ${name} (${formatMiB(item.file.size)}): ${reason}.`;
+    collected.notices.push(pathNotice(item.file.rel, withTerminalText({
       code: "intentional-large-asset",
-      message: `Retained ${item.file.rel} (${formatMiB(item.file.size)}): ${item.reason}.`,
+      message: retained(item.file.rel, item.reason),
       actionable: false,
       classification: item.classification,
-    }));
+    }, { message: retained(quoteProjectValue(item.file.rel), item.terminalReason || item.reason) })));
   }
-  if (oversized.length) add({
+  if (oversized.length) add(withProjectText({
     code: "large-project-files", category: "performance", severity: "medium", confidence: "likely",
-    message: `${oversized.length} project file${oversized.length === 1 ? " exceeds" : "s exceed"} 1 MiB; largest is ${oversized[0].rel}.`, file: oversized[0].rel, line: 1,
+    file: oversized[0].rel, line: 1,
     impact: "Large source assets can slow packaging, loading, transfers, or repository operations.",
     verify: "Measure whether the cited file enters the shipped bundle or runtime path.",
     recommendation: "Compress, split, lazy-load, or exclude the file based on measured use.",
-  });
+  }, format => ({
+    message: `${oversized.length} project file${oversized.length === 1 ? " exceeds" : "s exceed"} 1 MiB; largest is ${format(oversized[0].rel)}.`,
+  })));
 
   let todoCount = 0;
   let todoEvidence = null;

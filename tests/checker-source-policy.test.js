@@ -7,6 +7,7 @@ const test = require("node:test");
 const { executableImportWordStarts } = require("../skills/audit-project-health/scripts/import-context");
 
 const skillsDirectory = path.resolve(__dirname, "../skills");
+const projectHome = path.join(skillsDirectory, "audit-project-health/scripts/project-home.js");
 const watched = /\b(?:require|module|import|export|fs|process|globalThis|global|fetch|WebSocket|WebTransport|EventSource|XMLHttpRequest|Worker|navigator)\b/g;
 const fileMethods = new Set([
   "closeSync", "constants", "fstatSync", "lstatSync", "openSync", "opendirSync",
@@ -70,6 +71,9 @@ function policy(source, file, shipped) {
     }
     if (word === "fs" && approvedFileAccess(rest)) continue;
     if (word === "process" && /^process\s*\.\s*(?:cwd\s*\(|cpuUsage\s*\(|argv\b|exit\s*\(|exitCode\b|(?:stdout|stderr)\s*\.\s*write\s*\(|stdout\s*\.\s*(?:on|once)\s*\(\s*(?:"error"|\x27error\x27)\s*,)/.test(rest)) continue;
+    if (word === "process" && file === projectHome &&
+        /^process\s*\.\s*env\s*\.\s*(?:HOME|USERPROFILE)\s*[:;]/.test(rest) &&
+        /\bconst\s+[\w$]+\s*=\s*(?:[\w$]+\s*\?\s*)?$/.test(source.slice(0, offset))) continue;
     issues.push("line " + (source.slice(0, offset).split("\n").length) + ": " + rest.split("\n")[0].trim());
   }
   return issues;
@@ -119,4 +123,20 @@ test("source check controls distinguish data, ordinary reads and disallowed oper
   ];
   for (const source of safe) assert.deepEqual(policy(source, file, shipped), [], source);
   for (const source of unsafe) assert.ok(policy(source, file, shipped).length, source);
+});
+
+test("R13 permits only direct, read-only home settings in the Project Checker guard", () => {
+  const shipped = new Set([projectHome]);
+  for (const name of ["HOME", "USERPROFILE"]) {
+    const source = `const value = process.env.${name};`;
+    assert.deepEqual(policy(source, projectHome, shipped), []);
+    assert.ok(policy(source, path.join(skillsDirectory, "audit-project-health/scripts/audit-project.js"), shipped).length);
+  }
+  for (const denied of [
+    'const value = process.env.SystemRoot;',
+    'const value = process.env;',
+    'const value = process.env["HOME"];',
+    'process.env.HOME = "other";',
+    'delete process.env.USERPROFILE;',
+  ]) assert.ok(policy(denied, projectHome, shipped).length, denied);
 });

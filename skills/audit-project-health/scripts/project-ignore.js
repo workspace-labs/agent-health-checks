@@ -189,6 +189,7 @@ function ruleMatches(rule, localPath, timeExpired) {
 function createIgnoreRules(root, limits, timeExpired) {
   const byFolder = new Map();
   const unappliedLines = [];
+  const overLimitFiles = [];
   let bytesRead = 0;
 
   function store(base, rules) {
@@ -211,16 +212,30 @@ function createIgnoreRules(root, limits, timeExpired) {
       return;
     }
     const rules = [];
+    const broadLines = [];
+    let ruleLines = 0;
+    let skippedNegation = false;
     for (const [index, raw] of bytes.toString("utf8").replace(/^\uFEFF/, "").split(/\r?\n/).entries()) {
       if (timeExpired()) return null;
       const line = withoutTrailingSpace(raw);
       if (!line || line.startsWith("#")) continue;
+      if (++ruleLines > 1000) {
+        if (line.startsWith("!")) skippedNegation = true;
+        continue;
+      }
       const rule = compileRule(line);
       if (!rule) continue;
-      if (rule.broad) unappliedLines.push({ file, line: index + 1, pattern: line });
+      if (rule.broad) broadLines.push({ file, line: index + 1, pattern: line });
       rules.push(rule);
     }
-    store(base, rules);
+    if (ruleLines > 1000) overLimitFiles.push({ file, skipped: ruleLines - 1000 });
+    // A later negation may re-include a folder hidden by the prefix or another ignore file.
+    // Treat this file as unread instead of letting the partial rules hide that folder.
+    if (skippedNegation) store(base, [{ unread: true }]);
+    else {
+      unappliedLines.push(...broadLines);
+      store(base, rules);
+    }
   }
 
   function readDirectory(directory, entries) {
@@ -264,6 +279,7 @@ function createIgnoreRules(root, limits, timeExpired) {
     matchesDirectory: (rel, onlyDirectoryRule = false) => ignored(rel, true, false, true, onlyDirectoryRule),
     ignoresFile: rel => ignored(rel, false, true),
     unappliedLines,
+    overLimitFiles,
   };
 }
 
