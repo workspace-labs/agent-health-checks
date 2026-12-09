@@ -11,6 +11,18 @@ node --test
 
 Run from the repository root. The suite uses Node’s built-in test runner and creates its fixtures in the system temporary directory. See the dated runs below for the exact versions tested.
 
+## Project Checker Round 3b · Fix Round 2 · 0.17.0 · 2026-12-09
+
+On commit `7de0abf`, each Windows job on Node 20, 22, 24 and 26 ran 1,386 tests with 1,357 passed, two failed and 27 skipped. The source and ZIP signature readers' opened-file `ino` tests failed because adding one to a large Windows inode number can round back to the original value. The test now substitutes 1 or 2, whichever differs from the original, using the same numeric type for both numbers and BigInts. [GitHub Actions run #69](https://github.com/workspace-labs/agent-health-checks/actions/runs/48367548500)
+
+Windows skipped 27 tests per job, up from 24 in 0.16.0. Three additional tests were skipped.
+
+- `TEST-12 source reader requests a no-follow open` requires `fs.constants.O_NOFOLLOW`.
+- `TEST-12 ZIP signature reader requests a no-follow open` also requires `fs.constants.O_NOFOLLOW`.
+- `TEST-11 the README macOS and Linux install block copies both skills and refuses overwrite` exercises the macOS and Linux shell instructions.
+
+On Apple silicon macOS 27.2.1, `node --test` passed all 1,386 tests with zero failures or skips on each of Node 20.20.2, 22.23.1, 24.22.1 and 26.13.1.
+
 ## Project Checker Round 3b · Fix Round 1 · 0.17.0 · 2026-12-09
 
 On `f242fab`, the new N1 regressions for different broken imports and mixed bin messages failed because each heading used its first finding's message. The new N2 regression failed because the unavailable diagnostic used `.`. The N1 control for identical import messages passed.

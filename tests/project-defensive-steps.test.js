@@ -115,7 +115,8 @@ for (const [type, filename, content] of [
         const result = stat(fd, ...args);
         if (fd === descriptor) {
           checked++;
-          result[field]++;
+          const one = typeof result[field] === "bigint" ? 1n : 1;
+          result[field] = result[field] === one ? one + one : one;
         }
         return result;
       });
