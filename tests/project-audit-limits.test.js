@@ -90,7 +90,7 @@ test("unexpected errors reading package metadata produce a plain diagnostic", t 
 });
 
 for (const [label, prefix] of [
-  ["empty catch", "catch"], ["TODO", "// TODO"], ["debug", "debugger"],
+  ["empty catch", "catch"], ["TODO", "// TODO"], ["debug", "debugger\n"],
   ["dynamic code", "new Function"], ["Electron", "webPreferences: { contextIsolation"],
   ["import control", "from"],
 ]) {
@@ -106,7 +106,7 @@ for (const [label, prefix] of [
     assert.equal(child.status, 0, child.stderr);
     const report = JSON.parse(child.stdout);
     assert.ok(report.totalBytes >= 512 * 1024);
-    assert.deepEqual(report.findings, []);
+    assert.deepEqual(report.findings.map(f => f.code), label === "debug" ? ["debug-residue"] : []);
     t.diagnostic(label + " audit elapsed " + report.durationMs + " ms");
   });
 }

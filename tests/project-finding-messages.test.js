@@ -46,10 +46,14 @@ test("project findings keep the exact package, import, Electron, PWA and source 
     "electron-web-security": "Electron web security is disabled.",
     "electron-sandbox-disabled": "The Electron renderer sandbox is explicitly disabled.",
     "pwa-missing-manifest": "PWA tooling is present but no web app manifest was found.",
-    "pwa-missing-worker": "PWA tooling is present but no source service worker was found.",
     "todo-concentration": "8 TODO/FIXME markers remain in source files.",
     "debug-residue": "4 debugger or console.log statements remain in source files.",
   });
+  const generated = auditProject({ path: root }).notices.filter(n => n.code === "pwa-generated-at-build");
+  assert.deepEqual(generated, [{
+    code: "pwa-generated-at-build", actionable: false,
+    message: "Service worker: generated at build time by next-pwa; not checked",
+  }]);
 });
 
 test("project findings keep the exact singular and plural messages", t => {

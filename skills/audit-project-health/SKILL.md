@@ -50,6 +50,8 @@ The scanner resolves TypeScript's emitted import extensions and separates proven
 Relative imports that name a file above the scan root use only filename and type checks.
 An internal directory import uses its package manifest only when the scan already collected it.
 
+Debug residue is reported at one executable `debugger` statement or four `console.log` calls. TODO/FIXME concentration starts at eight markers in comments. Smaller nonzero counts that produced no finding appear in a notice.
+
 ## Optional verified checks
 
 Static evidence cannot prove runtime correctness or speed. If stronger evidence is needed:

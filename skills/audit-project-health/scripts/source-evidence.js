@@ -1,16 +1,17 @@
 "use strict";
 
-const { JSX_VALUE_MARKER } = require("./import-context");
+const { JSX_VALUE_MARKER, executableImportWordStarts } = require("./import-context");
 
 function isExplicitNodeCli(text) {
   return /^#![^\r\n]*\bnode(?:\s|$)/.test(String(text || ""));
 }
 
-function sourceTokens(text, timeExpired, onInert) {
+function sourceTokens(text, filename, timeExpired, { onInert, onComment } = {}) {
   const source = String(text || "");
   const tokens = [];
   const interpolations = [];
   const controlParens = [];
+  const braces = [];
   let nextTimeCheck = 8192;
   let inTemplate = false;
   let templateStart = 0;
@@ -19,6 +20,7 @@ function sourceTokens(text, timeExpired, onInert) {
     "of", "return", "throw", "typeof", "void", "yield",
   ]);
   let canStartRegex = true;
+  let regexStarts;
 
   for (let i = 0; i < source.length;) {
     if (i >= nextTimeCheck) {
@@ -38,6 +40,7 @@ function sourceTokens(text, timeExpired, onInert) {
       } else if (char === "$" && next === "{") {
         onInert?.(templateStart, i);
         tokens.push({ value: "{", index: i });
+        braces.push(tokens.length - 1);
         interpolations.push(0);
         i += 2;
         inTemplate = false;
@@ -60,6 +63,7 @@ function sourceTokens(text, timeExpired, onInert) {
       i += 2;
       while (i < source.length && !/[\r\n\u2028\u2029]/.test(source[i])) i++;
       onInert?.(start, i);
+      if (char === "/") onComment?.(start, i);
       continue;
     }
     if (char === "/" && next === "*") {
@@ -68,6 +72,7 @@ function sourceTokens(text, timeExpired, onInert) {
       while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) i++;
       i = Math.min(source.length, i + 2);
       onInert?.(start, i);
+      onComment?.(start, i);
       continue;
     }
     if (char === "`") {
@@ -90,7 +95,19 @@ function sourceTokens(text, timeExpired, onInert) {
       canStartRegex = false;
       continue;
     }
-    if (char === "/" && canStartRegex) {
+    const previous = char === "/" ? tokens.at(-1) : undefined;
+    const contextualSlash = !canStartRegex && (previous?.value === "}" || previous?.endsControl);
+    if (contextualSlash && !regexStarts) {
+      // A statement block may start a regex next, while an expression body can
+      // be divided. Reuse the import reader's statement context only as needed.
+      regexStarts = new Set();
+      const parsed = executableImportWordStarts(source, filename, {
+        onRegexStart: start => regexStarts.add(start),
+        timeExpired,
+      });
+      if (!parsed || timeExpired()) return null;
+    }
+    if (char === "/" && (canStartRegex || (contextualSlash && regexStarts.has(i)))) {
       const start = i;
       tokens.push({ value: "/", index: i });
       let inClass = false;
@@ -112,7 +129,7 @@ function sourceTokens(text, timeExpired, onInert) {
       i++;
       while (/[A-Za-z0-9_$]/.test(source[i] || "")) i++;
       const word = source.slice(start, i);
-      tokens.push({ value: word, index: start, interpolation: interpolations.length > 0 });
+      tokens.push({ value: word, index: start });
       canStartRegex = regexPrefixWords.has(word);
       continue;
     }
@@ -148,7 +165,9 @@ function sourceTokens(text, timeExpired, onInert) {
       if (opening) opening.token.close = tokens.length;
       tokens.push({ value, index: i, endsControl: opening?.control });
     } else {
-      tokens.push({ value, index: i });
+      if (value === "{") braces.push(tokens.length);
+      const open = value === "}" ? braces.pop() : undefined;
+      tokens.push({ value, index: i, open });
     }
     canStartRegex = /[({[,:;=!?&|+\-*%^~<>]/.test(char);
     i += value.length;
@@ -157,16 +176,20 @@ function sourceTokens(text, timeExpired, onInert) {
   return tokens;
 }
 
-function maskSourceCommentsAndLiterals(source, timeExpired) {
+function bundleSourceEvidence(source, filename, timeExpired, mayHaveWebpack) {
   const parts = [];
   let offset = 0;
-  const tokens = sourceTokens(source, timeExpired, (start, end) => {
-    parts.push(source.slice(offset, start), source.slice(start, end).replace(/[^\r\n\u2028\u2029]/g, "\0"));
-    offset = end;
+  const tokens = sourceTokens(source, filename, timeExpired, {
+    onInert(start, end) {
+      parts.push(source.slice(offset, start), source.slice(start, end).replace(/[^\r\n\u2028\u2029]/g, "\0"));
+      offset = end;
+    },
   });
   if (!tokens || timeExpired()) return null;
+  const members = mayHaveWebpack ? lexicalMembers(tokens, source, filename, timeExpired) : null;
+  if (mayHaveWebpack && !members) return null;
   parts.push(source.slice(offset));
-  return parts.join("");
+  return { code: parts.join(""), webpack: Boolean(members?.webpack) };
 }
 
 const electronRules = new Map([
@@ -267,9 +290,11 @@ const memberStarts = new Set(["{", "}", ",", ";", "*", "async", "static", "get",
 const objectStarts = new Set(["=", "(", "[", ",", "?", "return"]);
 const lineBreak = /[\r\n\u2028\u2029]/;
 
-function localEvalContext(tokens, source, filename, timeExpired) {
+function lexicalMembers(tokens, source, filename, timeExpired) {
   const definitions = new Set();
+  const debuggerMembers = new Set();
   let localSelf = false;
+  let webpack = false;
   const typed = /\.[cm]?tsx?$/i.test(filename);
   const braces = [];
   let groups = 0;
@@ -308,7 +333,8 @@ function localEvalContext(tokens, source, filename, timeExpired) {
     if (current === "(" || current === "[") groups++;
     if (current === ")" || current === "]") groups--;
 
-    if (current !== "eval" || next !== "(") continue;
+    if (current === "debugger" && braces.at(-1)) debuggerMembers.add(i);
+    if (!["eval", "Function", "__webpack_require__"].includes(current) || next !== "(") continue;
     const functionName = previous === "function" || (previous === "*" && value(i - 2) === "function");
     const close = tokens[i + 1].close;
     const after = value(close + 1);
@@ -317,22 +343,37 @@ function localEvalContext(tokens, source, filename, timeExpired) {
     const methodBody = startsMember && after === "{" && (braces.at(-1) || !newlineBefore(close + 1));
     const typeMember = typed && braces.at(-1) && startsMember && after === ":";
     if (functionName || methodBody || typeMember) definitions.add(i);
+    if (current === "__webpack_require__" && !property && previous !== "#" && (functionName || !methodBody && !typeMember)) webpack = true;
   }
-  return { definitions, localSelf };
+  return { definitions, debuggerMembers, localSelf, webpack };
 }
 
+// Match token sequences so spaces and comments cannot turn source text into a guard.
+const mainGuards = [
+  "require . main === module",
+  "module === require . main",
+  "process . argv [ 1 ] === fileURLToPath ( import . meta . url )",
+  "import . meta . url === pathToFileURL ( process . argv [ 1 ] ) . href",
+  "import . meta . main",
+].map(guard => guard.split(" "));
+const mainGuardStarts = new Set(mainGuards.map(guard => guard[0]));
+
 function executableEvidence(source, electron, timeExpired, filename = "") {
-  const debug = [];
-  const dynamic = [];
-  const settings = new Map();
-  let mainGuard = false;
-  if (!/debugger|eval|Function/.test(source) && !(source.includes("require") && source.includes("main")) &&
-      !(electron && /nodeIntegration|contextIsolation|webSecurity|sandbox/.test(source))) {
-    return { debug, dynamic, settings, mainGuard };
-  }
-  const tokens = sourceTokens(source, timeExpired);
+  const evidence = { debug: [], logs: [], todo: [], emptyCatch: [], dynamic: [], settings: new Map(), mainGuard: false };
+  const { debug, logs, todo, emptyCatch, dynamic, settings } = evidence;
+  const canHaveCatch = source.match(/catch\b/);
+  if (timeExpired()) return null;
+  const canHaveGuard = (source.includes("require") || source.includes("import")) && /main|meta/.test(source);
+  if (!/debugger|console|TODO|FIXME|eval|Function/.test(source) && !canHaveGuard && !canHaveCatch &&
+      !(electron && /nodeIntegration|contextIsolation|webSecurity|sandbox/.test(source))) return evidence;
+  const markers = /\b(?:TODO|FIXME)\b/g;
+  const onComment = /TODO|FIXME/.test(source) ? (start, end) => {
+    const comment = source.slice(start, end);
+    for (const match of comment.matchAll(markers)) todo.push(start + match.index);
+  } : undefined;
+  const tokens = sourceTokens(source, filename, timeExpired, { onComment });
   if (!tokens) return null;
-  const evalContext = source.includes("eval") ? localEvalContext(tokens, source, filename, timeExpired) : null;
+  const context = /eval|Function|debugger/.test(source) ? lexicalMembers(tokens, source, filename, timeExpired) : null;
   if (timeExpired()) return null;
   const value = i => tokens[i]?.value;
   // The tokenizer keeps the two punctuation marks in an optional chain separate.
@@ -347,8 +388,8 @@ function executableEvidence(source, electron, timeExpired, filename = "") {
       /[\n\r\u2028\u2029]/.test(source.slice(tokens[after - 1].index, tokens[after].index));
   }
   function evalEvidenceAt(i) {
-    if (value(i - 1) === "." || value(i - 1) === "#" || evalContext?.definitions.has(i) ||
-        (value(i) === "self" && evalContext?.localSelf)) return;
+    if (value(i - 1) === "." || value(i - 1) === "#" || context?.definitions.has(i) ||
+        (value(i) === "self" && context?.localSelf)) return;
     let name = i;
     let after = i + 1;
     if (globalEvalReceivers.has(value(i))) {
@@ -378,18 +419,33 @@ function executableEvidence(source, electron, timeExpired, filename = "") {
     const { value: current, index } = tokens[i];
     const previous = value(i - 1);
     const next = value(i + 1);
-    if (current === "debugger" && !tokens[i].interpolation) {
-      let end = index + current.length;
-      while (source[end] === " " || source[end] === "\t" || source[end] === "\r") end++;
-      if (source[end] === ";" || source[end] === "\n" || end === source.length) debug.push(index);
+    const bare = previous !== "." && previous !== "#";
+    if (current === "debugger" && bare && !context?.debuggerMembers.has(i) &&
+        (next === undefined || next === ";" || next === "}" ||
+          (next !== ":" && lineBreak.test(source.slice(index + current.length, tokens[i + 1].index))))) debug.push(index);
+    if (current === "console" && bare && next === "." && value(i + 2) === "log" && calledAt(i + 3)) logs.push(index);
+    if (current === "catch" && previous === "}" && value(tokens[i - 1].open - 1) === "try") {
+      const block = next === "(" ? tokens[i + 1].close + 1 : i + 1;
+      // Preserve documented suppression: a comment inside the clause is evidence.
+      if (value(block) === "{" && value(block + 1) === "}" &&
+          !source.slice(tokens[block].index + 1, tokens[block + 1].index).trim()) emptyCatch.push(index);
     }
     if (current === "eval" || globalEvalReceivers.has(current)) {
-      const evidence = evalEvidenceAt(i);
-      if (evidence !== undefined) dynamic.push(evidence);
+      const found = evalEvidenceAt(i);
+      if (found !== undefined) dynamic.push(found);
     }
-    if (current === "new" && next === "Function" && value(i + 2) === "(") dynamic.push(index);
-    if (current === "require" && previous !== "." && next === "." && value(i + 2) === "main" &&
-        value(i + 3) === "===" && value(i + 4) === "module") mainGuard = true;
+    if (current === "Function" && next === "(" && !context?.definitions.has(i) && previous !== "#") {
+      const receiver = value(i - 2);
+      const globalMember = globalEvalReceivers.has(receiver) && value(i - 3) !== "." && value(i - 3) !== "#" &&
+        !(receiver === "self" && context?.localSelf);
+      if (bare || globalMember) {
+        // Preserve the anchor for the existing direct constructor form.
+        const start = previous === "new" ? i - 1 : !bare && value(i - 3) === "new" ? i - 3 : i;
+        dynamic.push(tokens[start].index);
+      }
+    }
+    if (bare && canHaveGuard && !evidence.mainGuard && mainGuardStarts.has(current) &&
+        mainGuards.some(guard => guard.every((token, offset) => value(i + offset) === token))) evidence.mainGuard = true;
     if (!electron) continue;
     const key = optionName(current);
     const rule = electronRules.get(key);
@@ -405,7 +461,7 @@ function executableEvidence(source, electron, timeExpired, filename = "") {
     if (index === undefined) settings.delete("sandbox");
     else settings.set("sandbox", index);
   }
-  return { debug, dynamic, settings, mainGuard };
+  return evidence;
 }
 
-module.exports = { isExplicitNodeCli, electronRules, executableEvidence, maskSourceCommentsAndLiterals };
+module.exports = { isExplicitNodeCli, electronRules, executableEvidence, bundleSourceEvidence };

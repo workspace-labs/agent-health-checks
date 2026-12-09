@@ -188,6 +188,10 @@ The test-code count appears when positive. When discovered test files lack a com
 
 `nested-electron-package` is a non-actionable notice naming the nested package folder where Electron source rules ran.
 
+`below-threshold` is a non-actionable notice listing nonzero console and TODO/FIXME counts below the finding thresholds. `debug-residue` starts at one executable `debugger` or four `console.log` calls. `todo-concentration` starts at eight TODO/FIXME markers in comments.
+
+`pwa-generated-at-build` is non-actionable. It names a tool that can generate a missing manifest or service worker. A parent lockfile leaves `missing-lockfile` at low severity and recommendation confidence, with the parent relative to the scanned package.
+
 Use the singular noun for one and plural for every other count. Paths and languages use fixed code-unit order, separated by a comma and a space. The two package processing reasons are `its nesting exceeds 256 levels` and `its metadata could not be processed`. Syntax errors in ordinary JSON retain the parser diagnostic. All four new notices carry `actionable: false`. They add no findings. The coverage notice includes recognized markup, stylesheet and component formats. The coverage finding lists only recognized programming languages, and only when zero files received JavaScript/TypeScript checks. The missing-README rule applies independently.
 
 For several protected files, `secret-files-present` keeps the first path as its evidence location and appends the sorted paths to its verification instruction. The time bound covers collection and rules. One `scan-limit` finding names all stopping bounds. A single stopping bound retains its existing message, with a new message for the wall-clock ceiling. A verified absence remains valid after a stop. Unfinished checks are disclosed. PWA manifest and service worker absence still needs a complete search.

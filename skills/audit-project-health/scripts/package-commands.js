@@ -8,24 +8,24 @@ const VALUE_OPTIONS = new Set([
   "-r", "--require", "--import", "--loader", "--experimental-loader", "--env-file", "--env-file-if-exists",
   "--conditions", "-C", "--inspect-port", "--title", "--test-name-pattern", "--test-skip-pattern",
   "--test-reporter", "--test-reporter-destination", "--test-concurrency", "--test-shard", "--test-timeout",
-  "--experimental-config-file", "--experimental-default-config-file", "--experimental-test-coverage-exclude",
+  "--experimental-config-file", "--experimental-test-coverage-exclude",
   "--experimental-test-coverage-include", "--snapshot-blob", "--icu-data-dir", "--openssl-config",
   "-P", "--project", "--compiler", "--compilerOptions", "-O", "--ignore", "--transpiler",
   "--scopeDir", "--tsconfig", "--config", "-c", "--cwd", "--env", "--preload", "--filter",
   "--permissions", "--location", "--seed", "--v8-flags", "--node-modules-dir", "--vendor",
 ]);
 const FLAG_OPTIONS = new Set([
-  "--test", "--experimental-test-coverage", "--experimental-strip-types", "--experimental-transform-types",
+  "--test", "--test-only", "--experimental-test-coverage", "--experimental-strip-types", "--experimental-transform-types",
   "--experimental-specifier-resolution", "--enable-source-maps", "--no-warnings", "--trace-warnings",
   "--trace-deprecation", "--no-deprecation", "--inspect", "--inspect-brk", "--watch", "--no-watch",
   "--experimental-vm-modules", "--experimental-fetch", "--no-experimental-fetch", "--experimental-permission",
-  "--permission", "--allow-all", "-A", "--no-check", "--quiet", "-q", "--cached-only", "--no-prompt",
+  "--permission", "--allow-all", "-A", "--no-check", "--quiet", "-q", "--cached-only", "--no-prompt", "--experimental-default-config-file",
   "--transpileOnly", "-T", "--esm", "--files", "--swc", "--skipProject", "--scope", "--pretty",
   "--no-install", "--yes", "-y", "--runInBand", "--passWithNoTests", "--no-cache",
 ]);
 const NON_FILE_MODE = new Set([
   "-e", "--eval", "-p", "--print", "-c", "--check", "-i", "--interactive", "--run",
-  "--help", "-h", "--version", "-v", "--test-only",
+  "--help", "-h", "--version", "-v",
 ]);
 
 // Read simple command lists as data. Shell expansions and compound syntax
@@ -88,6 +88,20 @@ function scriptFileArgument(words, includeTestRunners = false) {
   let position = commandStart(words);
   if (position < 0) return null;
   let command = commandName(words[position++]);
+  if (command === "cross-env") {
+    while (/^[A-Za-z_]\w*=/.test(words[position] || "")) position++;
+    command = commandName(words[position++]);
+  }
+  if (!includeTestRunners && command === "pnpm" && words[position] === "exec") {
+    position++;
+    command = commandName(words[position++]);
+  }
+  if (command === "dotenv") {
+    const separator = words.indexOf("--", position);
+    if (separator === -1) return null;
+    position = separator + 1;
+    command = commandName(words[position++]);
+  }
   if (command === "npx") {
     while (["--yes", "-y", "--no-install"].includes(words[position])) position++;
     command = commandName(words[position++]);

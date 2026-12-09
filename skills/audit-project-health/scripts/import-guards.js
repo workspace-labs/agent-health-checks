@@ -86,6 +86,7 @@ function createImportGuards(source, words, blockEnds, ternaryHeads, skipTrivia, 
   const tryStarts = new Map();
   const ifStarts = new Map();
   const trueArms = new Map();
+  const shortCircuits = new Map();
   const guardedSpans = new Map();
   const hasExistenceCheck = source.includes("existsSync");
   let reanchored = false;
@@ -156,13 +157,18 @@ function createImportGuards(source, words, blockEnds, ternaryHeads, skipTrivia, 
   for (const head of ternaryHeads) {
     if (++candidates % 1000 === 0 && timeExpired?.()) return null;
     const check = checkedPath(source, skipTrivia(source, head), skipTrivia, readLiteral);
-    if (!check || source[check.end] !== "?" || [".", "?"].includes(source[check.end + 1])) continue;
-    const positive = guardPrefix(source, skipTrivia(source, check.end + 1));
-    trueArms.set(positive.start, { spec: check.spec, wraps: positive.wraps });
+    if (!check) continue;
+    if (source.startsWith("&&", check.end)) {
+      const right = guardPrefix(source, skipTrivia(source, check.end + 2));
+      shortCircuits.set(right.start, check.spec);
+    } else if (source[check.end] === "?" && ![".", "?"].includes(source[check.end + 1])) {
+      const positive = guardPrefix(source, skipTrivia(source, check.end + 1));
+      trueArms.set(positive.start, { spec: check.spec, wraps: positive.wraps });
+    }
   }
 
   function isOptional(index, spec, callEnd) {
-    if (ifStarts.get(index)?.has(spec)) return true;
+    if (ifStarts.get(index)?.has(spec) || shortCircuits.get(index) === spec) return true;
     const positive = trueArms.get(index);
     if (positive?.spec === spec && source[loadEnd(source, callEnd, positive.wraps, skipTrivia)] === ":") return true;
     const group = guardedSpans.get(spec);

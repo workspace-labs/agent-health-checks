@@ -50,6 +50,7 @@ function resolveHome(timeExpired = () => false) {
   const filesystemRoot = home ? paths.parse(home.directory).root : windows ? null : "/";
   const guard = { filesystemRoot, paths, identities };
   if (home) {
+    guard.homeIdentity = identity(home.stats);
     rememberAncestors(home.directory, home.stats, paths, identities, timeExpired);
     // APFS can expose the same Data directory below a firmlink and its backing mount.
     // The root and Data mount can report the same device, so verify the two home identities.
@@ -84,4 +85,14 @@ function refusesRoot(directory, home, timeExpired = () => false) {
   return Boolean(stats && home.identities.has(identity(stats)));
 }
 
-module.exports = { resolveHome, refusesRoot };
+function canCheckLockfileParent(directory, home, timeExpired) {
+  if (!home.homeIdentity) return false;
+  const stats = directoryStats(directory, timeExpired);
+  if (!stats) return false;
+  const directoryIdentity = identity(stats);
+  // Looking in the home folder itself is allowed. Its parents are off limits,
+  // including when the scanned path reaches a backing-volume alias.
+  return directoryIdentity === home.homeIdentity || !home.identities.has(directoryIdentity);
+}
+
+module.exports = { resolveHome, refusesRoot, canCheckLockfileParent };

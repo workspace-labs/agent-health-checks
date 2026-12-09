@@ -24,7 +24,7 @@ For TypeScript importers, Project Checker looks for `.ts`, `.tsx` and `.d.ts` al
 
 For TypeScript imports, the checker checks mirrors declared in `compilerOptions.rootDirs`. It reads the root `tsconfig.json` and follows up to five relative `extends` links to admitted configuration files inside the project. An absent mirror or a relative configuration the checker could not read makes a missing import unchecked. An `extends` package name is treated as having no `rootDirs`.
 
-React Native and Expo enable platform and image density suffix checks. Vue CLI enables extensionless lookup of `.vue` files. An absent load gets an optional-load notice when it is guarded by a one-statement `try` with `catch`, a nearby `if` checking the same path with `existsSync`, or the true arm of a ternary with that same direct existence check. Relative calls to a `require` created with a different anchor get an unchecked notice.
+React Native and Expo enable platform and image density suffix checks. Vue CLI enables extensionless lookup of `.vue` files. An absent load gets an optional-load notice when it is guarded by a one-statement `try` with `catch`, a nearby `if` checking the same path with `existsSync`, the true arm of a ternary, or the right operand of `&&` with that same direct existence check. Relative calls to a `require` created with a different anchor get an unchecked notice.
 
 An import or package entry whose first missing folder is known output can receive a notice while build or install output is absent. Output evidence comes from `node_modules`, the conventional output names other than `vendor`, the root TypeScript `outDir`, or the project's ignore rules. The project root, `src` and `app` are excluded from the `outDir` allowance. A missing file in an existing output directory can still be confirmed.
 
@@ -77,10 +77,10 @@ The profile is off by default. Pass `--profile workspace` on the command line or
 
 ## Stack adapters
 
-- **JavaScript / TypeScript / Node** checks cover package metadata, entry points, relative imports, test scripts, lockfiles, debug residue, empty catch blocks, and risky dynamic execution. Explicit Node CLI entrypoints may use `console.log` for their human-facing output; executable `debugger` statements remain actionable there, while ordinary application modules retain `console.log` detection. For the meanings of the manifest fields, see [npm’s package reference](https://docs.npmjs.com/cli/v11/configuring-npm/package-json), checked 2026-11-26.
+- **JavaScript / TypeScript / Node** checks cover package metadata, entry points, relative imports, test scripts, lockfiles, debug residue, empty catch blocks, and risky dynamic execution. Command-only modules may use `console.log` for their output. Executable `debugger` statements remain actionable there. For the meanings of the manifest fields, see [npm’s package reference](https://docs.npmjs.com/cli/v11/configuring-npm/package-json), checked 2026-11-26.
 - **React / Next.js** projects receive the JavaScript and TypeScript checks and the general large-file check.
 - **Electron** checks cover JavaScript plus `nodeIntegration`, `contextIsolation`, `sandbox`, and `webSecurity`. The security relevance of these settings was checked 2026-11-26 against [Electron’s security guidance](https://www.electronjs.org/docs/latest/tutorial/security).
-- **PWA** checks cover manifest and service-worker presence when package metadata advertises PWA tooling.
+- **PWA** checks use the root `package.json`. They recognize `next-pwa`, `workbox`, `workbox-webpack-plugin`, `vite-plugin-pwa`, `@vite-pwa/*`, `@serwist/next`, `serwist` and `@ducanh2912/next-pwa`. Next.js can supply `app/manifest.ts`, `app/manifest.js`, `app/manifest.json` or `public/manifest.json`. A recognized build integration can supply a missing manifest or worker at build time. The checker names the tool and leaves its output unchecked.
 - **Generic** checks cover README, oversized files, secret-file presence, and bounded-scan notices. The only look inside a protected name is a four-byte ZIP format check on regular files protected solely by their `.key` suffix. A ZIP signature produces a document notice. A short, unreadable or nonmatching file retains the secret finding. The checker never prints or hashes those four bytes.
 
 Adapters intentionally prefer a small explainable rule set over broad regex guessing. Extend the scanner only with a deterministic fixture proving the rule and its false-positive boundary.
@@ -91,7 +91,11 @@ occurrences are disclosed together in scan notices. Executable `debugger`, impor
 patterns, and all other source checks still apply there; packaged scripts and ordinary source
 retain console detection. This rule recognizes the older `build.files` layout. The v27 electron-builder guide places those settings under `fileOptions`. Checked 2026-11-26 against [electron-builder’s configuration migration](https://www.electron.build/docs/migration/v27-config-changes/).
 
-A Node shebang, a live `require.main === module` entry, a declared package command, or a script that invokes the file supplies additional evidence of command-line output to Project Checker. CommonJS exposes the directly run module as `require.main`. Checked 2026-11-26 against [Node’s main module reference](https://nodejs.org/api/modules.html#accessing-the-main-module).
+A Node shebang, an executable CommonJS or ES-module main guard, a declared bin, or a package script starting a file with Node, tsx, ts-node, Bun or Deno can establish a command entry. The checker follows resolved literal loads. A helper shared with application source retains the logging check, including when the root package invokes the app through its `start` script. Package commands with unrecognized options, computed paths and unresolved imports cannot establish the same evidence.
+
+The thresholds are one executable `debugger`, four `console.log` calls, and eight TODO/FIXME markers in comments. Smaller nonzero counts that produced no finding appear in a non-actionable `below-threshold` notice. The dynamic-code rule covers direct global `Function(...)` and `new Function(...)` as well as supported global `eval` forms. Text timers, `vm` and `child_process` are outside that rule's coverage.
+
+When a package with dependencies lacks its own lockfile, the checker looks for recognized lockfile names in up to five parents without opening those files or looking above the home folder. A parent lockfile lowers the finding to a recommendation and names the parent relative to the scan root.
 
 ## Confidence rules
 

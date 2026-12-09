@@ -76,9 +76,21 @@ function createImportTrivia(source, timeExpired) {
   };
 }
 
+function startsTypeOnlyDeclaration(source, index, word, importTrivia) {
+  const modifier = importTrivia(source, index);
+  if (!source.startsWith("type", modifier) || /[\p{ID_Continue}$\u200c\u200d]/u.test(source[modifier + 4] || "")) return false;
+  const clause = importTrivia(source, modifier + 4);
+  if (source[clause] === "{" || source[clause] === "*") return true;
+  // `import type from "…"` imports a value named type.
+  return word === "import" && /[\p{ID_Start}$_]/u.test(source[clause] || "") &&
+    !/^from\b/.test(source.slice(clause, clause + 5));
+}
+
 // Track executable import words and recognize JSX boundaries for source rules.
 // This dependency-free reader supplies lexical evidence.
-function executableImportWordStarts(text, filename = "", { onGuardToken, markup, timeExpired } = {}) {
+function executableImportWordStarts(text, filename = "", {
+  onGuardToken, onRegexStart, markup, timeExpired, typeOnlyImports, importTrivia = skipTrivia,
+} = {}) {
   const source = String(text || "");
   // Plain TypeScript permits angle-bracket type assertions, but not JSX.
   const allowMarkup = !/\.[cm]?ts$/i.test(filename);
@@ -285,6 +297,7 @@ function executableImportWordStarts(text, filename = "", { onGuardToken, markup,
       if (/^(await|yield|of|async|postfix!)$/.test(context.previous) || !regex()) {
         return keepUncertain(start);
       }
+      onRegexStart?.(start);
       context.regex = context.statement = false;
       context.previous = "value";
       continue;
@@ -295,6 +308,23 @@ function executableImportWordStarts(text, filename = "", { onGuardToken, markup,
       const word = source.slice(start, i);
       if (word === "from" || word === "import" || word === "require") starts.add(start);
       const property = context.previous === ".";
+      if (typeOnlyImports && !property && !context.interpolation) {
+        const declaration = context.typeOnlyDeclaration;
+        const sameLevel = declaration && declaration.braces === context.braces.length &&
+          declaration.parens === context.parens.length;
+        if (sameLevel && (word === "from" || (word === "require" && declaration.importEquals))) {
+          const argument = source[importTrivia(source, i)];
+          if (word === "from" ? argument === "'" || argument === '"' : argument === "(") {
+            typeOnlyImports.add(start);
+            context.typeOnlyDeclaration = null;
+          }
+        }
+        if (word === "import" || word === "export") {
+          context.typeOnlyDeclaration = startsTypeOnlyDeclaration(source, i, word, importTrivia)
+            ? { braces: context.braces.length, parens: context.parens.length, importEquals: word === "import" }
+            : null;
+        }
+      }
       if (onGuardToken && !property) onGuardToken(word, start);
       const newHeader = !property && /^(if|while|for|with|switch|catch)$/.test(word);
       const optionalHeader = word === "catch" || word === "with";
@@ -355,6 +385,7 @@ function executableImportWordStarts(text, filename = "", { onGuardToken, markup,
       context.regex = true;
       context.statement = false;
     } else if (char === ";") {
+      context.typeOnlyDeclaration = null;
       context.regex = context.statement = true;
     } else if (char === "]" || char === "." || (char === "?" && next === ".")) {
       if (char === "?") i++;
@@ -440,6 +471,7 @@ function* relativeImportLiterals(source, filename, timeExpired) {
   let candidate = 0;
   let starts;
   let guards;
+  const typeOnlyImports = /\.[cm]?tsx?$/i.test(filename) && source.includes("type") ? new Set() : undefined;
   for (const match of source.matchAll(prefix)) {
     if (stopped || (candidate++ % 1000 === 0 && expired())) return;
     if (!starts) {
@@ -458,7 +490,9 @@ function* relativeImportLiterals(source, filename, timeExpired) {
         if (existsGuard && word === "}" && braces.length) blockEnds.set(braces.pop(), index);
         if (existsGuard && TERNARY_HEAD_AFTER.has(word)) ternaryHeads.add(index + word.length);
       } : undefined;
-      starts = executableImportWordStarts(source, filename, { onGuardToken: guardToken, timeExpired: timeExpired && expired });
+      starts = executableImportWordStarts(source, filename, {
+        onGuardToken: guardToken, timeExpired: timeExpired && expired, typeOnlyImports, importTrivia: skipImportTrivia,
+      });
       if (!starts || stopped) return;
       if (words.length || ternaryHeads.size) {
         guards = createImportGuards(source, words, blockEnds, ternaryHeads, skipImportTrivia, readImportLiteral, timeExpired && expired);
@@ -476,6 +510,9 @@ function* relativeImportLiterals(source, filename, timeExpired) {
     const callEnd = call ? skipImportTrivia(source, literal.end) : -1;
     if (call && ![",", ")"].includes(source[callEnd])) continue;
     const load = { index: match.index, spec: literal.spec, spelling: source.slice(opening + 1, literal.end - 1) };
+    if (typeOnlyImports?.has(match.index) || (call && match[0].startsWith("require") && match[0].includes("."))) {
+      load.referenceOnly = true;
+    }
     if (call && guards?.isOptional(match.index, literal.spec, callEnd)) load.optional = true;
     if (guards?.reanchored && match[0].startsWith("require")) load.reanchored = true;
     if (stopped) return;

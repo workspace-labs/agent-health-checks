@@ -18,6 +18,8 @@ const { scriptCommands, scriptFileArgument, commandStart } = require("./package-
 const { pathNotice, groupPathNotices, humanReport, quoteProjectValue,
   withProjectText, withTerminalText, carryTerminalText, markTestCode } = require("./project-report");
 const { resolveHome, refusesRoot } = require("./project-home");
+const { LOCKFILE_NAMES, findLockfileParent, pwaTools } = require("./project-package-artifacts");
+const { declaredCliFiles, declaredAppFiles, commandOnlySources } = require("./project-commands");
 
 const CHECKER_VERSION = "0.16.0";
 const DEFAULT_LIMITS = Object.freeze({
@@ -304,31 +306,6 @@ function detectStack(files, pkg) {
   return [...stack];
 }
 
-// A script can mention a source path as data. Only command entry positions
-// identify a CLI, including a quoted filename passed to the Node interpreter.
-function declaredCliFiles(pkg) {
-  const bins = typeof pkg?.bin === "string" ? [pkg.bin] : Object.values(pkg?.bin || {});
-  const entries = new Set(bins.map(normalizeDeclaredPath).filter(Boolean));
-  for (const command of Object.values(pkg?.scripts || {})) {
-    if (typeof command !== "string") continue;
-    let position = "command";
-    const words = /"([^"\n]*)"|'([^'\n]*)'|([^\s;&|"'\n]+)|([;&|\n]+)/g;
-    for (const match of command.matchAll(words)) {
-      if (match[4]) { position = "command"; continue; }
-      const token = match[1] ?? match[2] ?? match[3];
-      if (position === "command" && /^[A-Za-z_]\w*=/.test(token)) continue;
-      if (position === "command" && /^(?:node(?:\.exe)?|tsx|ts-node|bun)$/.test(path.posix.basename(token))) {
-        position = "script";
-      } else if (position !== "arguments") {
-        if (position === "script" && token.startsWith("-")) continue;
-        if (SOURCE_EXT.has(path.posix.extname(token).toLowerCase())) entries.add(normalizeDeclaredPath(token));
-        position = "arguments";
-      }
-    }
-  }
-  return entries;
-}
-
 function importCheckOrder(files, pkg) {
   const folders = new Set(["src", "app", "lib"]);
   const bins = typeof pkg?.bin === "string" ? [pkg.bin] : Object.values(pkg?.bin || {});
@@ -530,14 +507,18 @@ function auditProject(options = {}) {
       recommendation: "Expose the smallest reliable automated test command through the package scripts.",
     }, format => ({ message: testProblem(format) })));
     const dependencyCount = Object.keys(pkg.dependencies || {}).length + Object.keys(pkg.devDependencies || {}).length;
-    const lockfiles = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
-    if (dependencyCount && missingAfterCheck(timeExpired() ? null : anyProjectFile(lockfiles, fileSet, root, probe), "Dependency lockfile", collected)) add({
-      code: "missing-lockfile", category: "maintainability", severity: "medium", confidence: "likely",
-      message: "Dependencies are declared but no recognized lockfile was found.", file: "package.json", line: 1,
-      impact: "Installs may resolve different dependency versions across machines or agents.",
-      verify: "Confirm that the project intentionally excludes its package-manager lockfile.",
-      recommendation: "Choose the project package manager and commit its lockfile when appropriate.",
-    });
+    if (dependencyCount && missingAfterCheck(timeExpired() ? null : anyProjectFile(LOCKFILE_NAMES, fileSet, root, probe), "Dependency lockfile", collected)) {
+      const parent = findLockfileParent(root, home, timeExpired);
+      const workspace = parent ? ` A lockfile exists in ${parent}; if this is a workspace package, that one applies.` : "";
+      add({
+        code: "missing-lockfile", category: "maintainability", severity: parent ? "low" : "medium",
+        confidence: parent ? "recommendation" : "likely",
+        message: "Dependencies are declared but no recognized lockfile was found." + workspace, file: "package.json", line: 1,
+        impact: "Installs may resolve different dependency versions across machines or agents.",
+        verify: "Confirm that the project intentionally excludes its package-manager lockfile.",
+        recommendation: "Choose the project package manager and commit its lockfile when appropriate.",
+      });
+    }
   }
 
   const importLimit = 24;
@@ -568,19 +549,24 @@ function auditProject(options = {}) {
     const paths = new Map();
     const targets = new Map();
     let broken = 0;
-    for (const { index, spec, spelling, optional, reanchored } of literals) {
+    for (const { index, spec, spelling, optional, reanchored, referenceOnly } of literals) {
       if (timeExpired()) return { entries, complete: false };
       if (!paths.has(spec)) paths.set(spec, importDiskPath(file, spec));
       const base = paths.get(spec);
       if (index < (reportedThrough.get(base) ?? 0)) continue;
       let resolved = null;
       if (!reanchored) {
-        if (!targets.has(base)) targets.set(base, resolveRelativeImport(file, base, target => {
-          if (!isCodeSource(target, options.profile) || !fileMap.has(target)) return;
+        if (!targets.has(base)) {
+          let target;
+          const result = resolveRelativeImport(file, base, rel => { target = rel; });
+          targets.set(base, { result, target });
+        }
+        const { result, target } = targets.get(base);
+        resolved = result;
+        if (target && !referenceOnly && isCodeSource(target, options.profile) && fileMap.has(target)) {
           if (!edges.has(file.rel)) edges.set(file.rel, new Set());
           edges.get(file.rel).add(target);
-        }));
-        resolved = targets.get(base);
+        }
       }
       if (resolved === null) {
         if (timeExpired()) missingAfterCheck(null, format => `Relative import ${format(spelling)} in ${format(file.rel)}`, collected);
@@ -617,7 +603,7 @@ function auditProject(options = {}) {
   const electronDependency = pkg?.dependencies?.electron || pkg?.devDependencies?.electron;
   const isElectron = stack.includes("Electron");
   const electronFolders = nestedElectronFolders(collected.files, collected.notices, timeExpired);
-  const cliFiles = timeExpired() ? new Set() : declaredCliFiles(pkg);
+  const commandEntries = timeExpired() ? new Set() : declaredCliFiles(pkg, normalizeDeclaredPath, timeExpired);
 
   function checkSourceRules(file) {
     if (timeExpired()) return null;
@@ -629,25 +615,8 @@ function auditProject(options = {}) {
     const toolOutput = Boolean(electronDependency && file.rel.startsWith("scripts/") &&
       normalizeDeclaredPath(pkg.main) !== file.rel && excludedByExplicitBuildFiles(file.rel, pkg, timeExpired));
     if (timeExpired()) return null;
-    const todo = source.match(/\b(?:TODO|FIXME)\b/g) || [];
-    if (toolOutput) toolingLogs += (source.match(/\bconsole\.log\b/g) || []).length;
-    const debug = evidence.debug;
-    let firstDebug = debug[0];
-    if (!toolOutput && !isExplicitNodeCli(source) && !evidence.mainGuard && !cliFiles.has(file.rel)) {
-      for (const match of source.matchAll(/\bconsole\.log\b/g)) {
-        debug.push(match.index);
-        if (firstDebug === undefined || match.index < firstDebug) firstDebug = match.index;
-      }
-    }
-    const emptyCatch = source.match(/catch\s*(?:\([^()]*\)\s*)?\{\s*\}/g) || [];
-    return {
-      complete: !timeExpired(),
-      settings: evidence.settings,
-      todo: [todo.length, todo.length ? source.search(/\b(?:TODO|FIXME)\b/) : 0],
-      debug: [debug.length, firstDebug],
-      emptyCatch: [emptyCatch.length, emptyCatch.length ? source.search(/catch\s*(?:\([^()]*\)\s*)?\{\s*\}/) : 0],
-      dynamic: [evidence.dynamic.length, evidence.dynamic[0]],
-    };
+    if (evidence.mainGuard || isExplicitNodeCli(source)) commandEntries.add(file.rel);
+    return { ...evidence, toolOutput, complete: true };
   }
 
   let anySourceJudged = false;
@@ -668,6 +637,11 @@ function auditProject(options = {}) {
   collected.notices.push(...bundledSourceNotices([...bundledFiles].sort(compareNames)));
   const applicationTests = applicationTestSources(edges, timeExpired);
   const isTestCode = file => isTestPath(file) && !applicationTests.has(file);
+  const appSources = [...checkedRules.keys()].filter(file => !isTestCode(file));
+  const commandOnly = commandOnlySources({
+    sources: checkedRules, edges, commandEntries, appSources, timeExpired,
+    appEntries: declaredAppFiles(pkg, checkedRules, normalizeDeclaredPath, timeExpired),
+  });
   function addCodeFinding(finding, testCode = isTestCode(finding.file)) {
     if (testCode) {
       finding = markTestCode(finding);
@@ -688,14 +662,23 @@ function auditProject(options = {}) {
       addCodeFinding({ code, category: "security", severity: "high", confidence: "likely", message, file: rel,
         line: lineAt(file.text, index), impact, verify: "Inspect the effective BrowserWindow webPreferences at runtime.", recommendation });
     }
-    for (const rule of ["todo", "debug", "emptyCatch", "dynamic"]) {
-      const [count, index] = source[rule];
+    if (source.toolOutput) toolingLogs += source.logs.length;
+    const logs = source.toolOutput || commandOnly.has(rel) ? [] : source.logs;
+    for (const [rule, count, index] of [
+      ["todo", source.todo.length, source.todo[0]],
+      ["debug", source.debug.length + logs.length, Math.min(source.debug[0] ?? Infinity, logs[0] ?? Infinity)],
+      ["debugger", source.debug.length, undefined],
+      ["log", logs.length, undefined],
+      ["emptyCatch", source.emptyCatch.length, source.emptyCatch[0]],
+      ["dynamic", source.dynamic.length, source.dynamic[0]],
+    ]) {
       if (!count) continue;
       const current = totals.get(rule);
       const evidence = current?.evidence;
       totals.set(rule, {
         count: (current?.count || 0) + count,
-        evidence: evidence && compareNames(evidence.file, rel) <= 0 ? evidence : { file: rel, line: lineAt(file.text, index) },
+        evidence: index === undefined || (evidence && compareNames(evidence.file, rel) <= 0)
+          ? evidence : { file: rel, line: lineAt(file.text, index) },
       });
     }
   }
@@ -738,14 +721,31 @@ function auditProject(options = {}) {
     }, format => ({ message: `${count} ${imports} into ${format(folder + "/")}, which is not built or installed yet; cannot confirm. First: ${format(file)}:${line}.` })));
   }
 
-  if (stack.includes("PWA")) {
-    const hasManifest = [...fileSet].some((name) => /(?:^|\/)(?:manifest\.json|(?:manifest|site)\.webmanifest)$/i.test(name));
+  const pwa = pwaTools(pkg);
+  if (pwa.present) {
+    const nextManifests = ["app/manifest.ts", "app/manifest.js", "app/manifest.json"];
+    const hasStaticManifest = [...fileSet].some(name => /(?:^|\/)(?:manifest\.json|(?:manifest|site)\.webmanifest)$/i.test(name));
+    const hasNextManifest = stack.includes("Next.js") && !timeExpired() &&
+      anyProjectFile(nextManifests, fileSet, root, probe);
     const workerNames = ["service-worker.js", "service-worker.ts", "sw.js", "sw.ts"];
     const conventionalWorkers = ["", "public", "src"].flatMap(dir => workerNames.map(name => path.posix.join(dir, name)));
     const hasWorker = timeExpired() ? null : anyProjectFile([...collected.workerPaths, ...conventionalWorkers], fileSet, root, probe);
     const incompleteWorkerSearch = collected.limited || collected.incompleteDirectories.size > 0 || timeExpired();
-    if (!hasManifest && !incompleteWorkerSearch && !timeExpired()) add({ code: "pwa-missing-manifest", category: "structure", severity: "medium", confidence: "likely", message: "PWA tooling is present but no web app manifest was found.", file: "package.json", line: 1, impact: "Install metadata and standalone behavior may be incomplete.", verify: "Inspect framework-generated metadata and the built output before treating this as a defect.", recommendation: "Add or explicitly generate a valid web app manifest." });
-    if (missingAfterCheck(hasWorker, "Source service worker", collected, incompleteWorkerSearch)) add({ code: "pwa-missing-worker", category: "performance", severity: "medium", confidence: "recommendation", message: "PWA tooling is present but no source service worker was found.", file: "package.json", line: 1, impact: "Offline and caching behavior may depend entirely on generated framework output.", verify: "Inspect the production build and registration path.", recommendation: "Document the generated worker or add an intentional offline strategy." });
+    function generated(subject, tool) {
+      collected.notices.push({
+        code: "pwa-generated-at-build",
+        actionable: false,
+        message: `${subject}: generated at build time by ${tool}; not checked`,
+      });
+    }
+    if (!hasStaticManifest && !hasNextManifest && !incompleteWorkerSearch && !timeExpired()) {
+      if (pwa.manifestGenerator) generated("Web app manifest", pwa.manifestGenerator);
+      else if (hasNextManifest !== null) add({ code: "pwa-missing-manifest", category: "structure", severity: "medium", confidence: "likely", message: "PWA tooling is present but no web app manifest was found.", file: "package.json", line: 1, impact: "Install metadata and standalone behavior may be incomplete.", verify: "Inspect framework-generated metadata and the built output before treating this as a defect.", recommendation: "Add or explicitly generate a valid web app manifest." });
+    }
+    if (missingAfterCheck(hasWorker, "Source service worker", collected, incompleteWorkerSearch)) {
+      if (pwa.workerGenerator) generated("Service worker", pwa.workerGenerator);
+      else add({ code: "pwa-missing-worker", category: "performance", severity: "medium", confidence: "recommendation", message: "PWA tooling is present but no source service worker was found.", file: "package.json", line: 1, impact: "Offline and caching behavior may depend entirely on generated framework output.", verify: "Inspect the production build and registration path.", recommendation: "Document the generated worker or add an intentional offline strategy." });
+    }
   }
 
   const protectedFiles = collected.files.filter(file => file.secret);
@@ -829,15 +829,25 @@ function auditProject(options = {}) {
     code: "tooling-console-output", actionable: false, classification: "unpackaged-tool-output",
     message: `${toolingLogs} console.log occurrences belong to scripts excluded by the explicit Electron package files; executable debugger and other source checks still apply.`,
   });
-  for (const totals of sourceCounts) {
+  for (const [scope, totals] of sourceCounts.entries()) {
     const { count: todoCount = 0, evidence: todoEvidence } = totals.get("todo") || {};
     const { count: debugCount = 0, evidence: debugEvidence } = totals.get("debug") || {};
+    const debuggerCount = totals.get("debugger")?.count || 0;
+    const logCount = totals.get("log")?.count || 0;
     const { count: emptyCatchCount = 0, evidence: emptyCatchEvidence } = totals.get("emptyCatch") || {};
     const { count: dynamicExecCount = 0, evidence: dynamicExecEvidence } = totals.get("dynamic") || {};
     if (todoCount >= 8) addCodeFinding({ code: "todo-concentration", category: "maintainability", severity: "low", confidence: "recommendation", message: `${todoCount} TODO/FIXME markers remain in source files.`, ...todoEvidence, impact: "Deferred work may hide known gaps or make readiness unclear.", verify: "Review the markers and distinguish active work from stale notes.", recommendation: "Convert meaningful items into tracked work and remove obsolete markers." });
-    if (debugCount >= 4) addCodeFinding({ code: "debug-residue", category: "performance", severity: "low", confidence: "recommendation", message: `${debugCount} debugger or console.log statements remain in source files.`, ...debugEvidence, impact: "Verbose production logging can expose data or add noise and small runtime cost.", verify: "Check the production build and intended logging policy.", recommendation: "Remove temporary statements or route intentional logs through the project logger." });
+    if (debuggerCount || logCount >= 4) addCodeFinding({ code: "debug-residue", category: "performance", severity: "low", confidence: "recommendation", message: `${debugCount} debugger or console.log statements remain in source files.`, ...debugEvidence, impact: "Verbose production logging can expose data or add noise and small runtime cost.", verify: "Check the production build and intended logging policy.", recommendation: "Remove temporary statements or route intentional logs through the project logger." });
     if (emptyCatchCount) addCodeFinding({ code: "empty-catch", category: "bug", severity: "medium", confidence: "likely", message: `${emptyCatchCount} empty catch block${emptyCatchCount === 1 ? " suppresses" : "s suppress"} errors without evidence.`, ...emptyCatchEvidence, impact: "Failures may become silent and difficult to diagnose.", verify: "Exercise the surrounding failure path and inspect expected recovery behavior.", recommendation: "Handle, report, or deliberately document the swallowed error." });
     if (dynamicExecCount) addCodeFinding({ code: "dynamic-code-execution", category: "security", severity: "high", confidence: "likely", message: `${dynamicExecCount} dynamic code execution primitive${dynamicExecCount === 1 ? " was" : "s were"} found.`, ...dynamicExecEvidence, impact: "Untrusted input may become executable code if the call path is not tightly controlled.", verify: "Trace every input reaching the cited primitive.", recommendation: "Replace dynamic evaluation with explicit parsing or a constrained dispatch table." });
+    const below = [];
+    if (!debuggerCount && logCount > 0 && logCount < 4) below.push(`${logCount} console.log`);
+    if (todoCount > 0 && todoCount < 8) below.push(`${todoCount} TODO`);
+    if (below.length) {
+      const notice = { code: "below-threshold", actionable: false,
+        message: `Seen below the finding thresholds: ${below.join(", ")}.` };
+      collected.notices.push(scope ? markTestCode(notice) : notice);
+    }
   }
 
   const languages = [...collected.otherLanguages].sort();

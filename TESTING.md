@@ -11,6 +11,46 @@ node --test
 
 Run from the repository root. The suite uses Node’s built-in test runner and creates its fixtures in the system temporary directory. See the dated runs below for the exact versions tested.
 
+## Project Checker Round 3a · 0.16.0 · 2026-12-09
+
+Part A adds coverage for test code, uninspectable entries, binary-looking source, nested Electron packages, unsupported languages and unusable test scripts. Part B covers executable debug and dynamic code, command-only output, PWA artifacts, ancestor lockfiles, guarded relative loads and webpack look-alikes. The JSX and TSX apostrophe fixtures already found the intended calls at the right lines on `66f8919`.
+
+`node --test --test-reporter=tap` on Apple silicon macOS 27.2.1:
+
+| Node | Tests | Passed | Failed | Skipped |
+|---|---:|---:|---:|---:|
+| 20.20.2 | 1,290 | 1,290 | 0 | 0 |
+| 22.23.1 | 1,290 | 1,290 | 0 | 0 |
+| 24.22.1 | 1,290 | 1,290 | 0 | 0 |
+| 26.13.1 | 1,290 | 1,290 | 0 | 0 |
+
+### Try it with a temporary project
+
+Run this script from the repository root to use the current checker. To compare versions, pass the path of a trusted checker from each checkout as the script's first argument. The checker reads fixture files and returns its normal exit code. The script removes the fixture it created.
+
+```sh
+#!/bin/sh
+set -eu
+checker=${1:-skills/audit-project-health/scripts/audit-project.js}
+project=$(mktemp -d "${TMPDIR:-/tmp}/checker-try-it.XXXXXXXX")
+trap 'node -e '\''require("node:fs").rmSync(process.argv[1], { recursive: true, force: true })'\'' "$project"' EXIT
+mkdir -p "$project/src/tests" "$project/tests"
+printf '# Checker example\n' > "$project/README.md"
+printf 'require("./tests/helper");\n' > "$project/src/app.js"
+printf 'eval(userInput);\n' > "$project/src/tests/helper.js"
+cat > "$project/tests/run.test.js" <<'JS'
+eval(userInput);
+console.log("one");
+console.log("two");
+console.log("three");
+console.log("four");
+JS
+printf 'EXAMPLE_ONLY=yes\n' > "$project/tests/.env"
+node "$checker" --path "$project"
+```
+
+The expected verdict is Needs attention with exit 2. The application import changes the helper's classification, so its eval finding has no test-code suffix. The other eval and the protected-file finding have full severity. The four logs produce the low, recommendation `debug-residue` finding labelled `(in test code)`.
+
 ## Project Checker Round 2 · Fix Round 3 · 0.15.0 · 2026-12-09
 
 On `09031da`, all six macOS and Ubuntu jobs passed. Each Windows job (Node 20, 22 and 24) reported 1,191 tests with 1,166 passed, one failed and 24 skipped. The test `R13 no home lookup still permits a normal scan and protects the filesystem root` expected the POSIX wording on Windows. The test now expects the exact `home-not-resolved` message for the running platform. [GitHub Actions run 48308463640](https://github.com/workspace-labs/agent-health-checks/actions/runs/48308463640)
