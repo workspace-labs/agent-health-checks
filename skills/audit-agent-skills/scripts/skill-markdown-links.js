@@ -1,6 +1,7 @@
 "use strict";
 
 const names = require("./html-named-references");
+const { escapedMarkdown } = require("./skill-markdown-code");
 
 const maxNesting = 32;
 const punctuation = /[!-/:-@\[-`{-~]/;
@@ -15,17 +16,18 @@ function decodeDestination(raw) {
   });
 }
 
-// Match each opening bracket to the position after ](. A single pass also
-// bounds work on unmatched brackets and refuses labels deeper than our limit.
-function linkOpenings(line, inCode) {
-  const after = new Map();
-  if (!line.includes("](")) return after;
+// Read links in closing-bracket order. Each accepted link owns the contiguous
+// run of targets inside its label plus its own destination.
+function inlineLinks(lines, row, inCode, start = 0) {
+  const line = lines[row];
+  const openings = new Map(), targets = [];
+  if (!line.includes("](")) return { openings, targets };
   // Overwriting a frame is safe: a label with 32 more open brackets
   // inside it already exceeds the limit. New links after unmatched openers
   // still have their own frame, even on the same line.
   const stack = [];
-  let depth = 0;
-  for (let i = 0; i < line.length; i++) {
+  let depth = 0, lastLink = -1;
+  for (let i = start; i < line.length; i++) {
     const char = line[i];
     if (char === "\\" && punctuation.test(line[i + 1] || "")) {
       i++;
@@ -36,14 +38,26 @@ function linkOpenings(line, inCode) {
     const top = depth ? stack[(depth - 1) % maxNesting] : undefined;
     if (code && top?.depth === depth && !top.code) continue;
     if (char === "[") {
-      stack[depth % maxNesting] = { start: i, depth: depth + 1, code };
+      const image = line[i - 1] === "!" && !escapedMarkdown(line, i - 1);
+      stack[depth % maxNesting] = { start: i, depth: depth + 1, code, image, first: targets.length };
       depth++;
     } else if (depth) {
-      if (top.depth === depth && line[i + 1] === "(") after.set(top.start, i + 2);
       depth--;
+      if (top.depth !== depth + 1 || line[i + 1] !== "(") continue;
+      // A link deactivates earlier enclosing link openers. Images can contain
+      // another link and can themselves appear within a link.
+      if (!top.image && lastLink > top.start) continue;
+      const afterLabel = i + 2;
+      const dest = inlineDestination(lines, row, afterLabel);
+      if (!dest) continue;
+      targets.push(dest);
+      openings.set(top.start, { afterLabel, dest, first: top.first, end: targets.length });
+      if (!top.image && !top.code) lastLink = i;
+      if (dest.lastLine !== row) break;
+      i = dest.after - 1;
     }
   }
-  return after;
+  return { openings, targets };
 }
 
 function destinationAt(line, start) {
@@ -95,4 +109,4 @@ function inlineDestination(lines, i, after) {
   return { ...dest, lastLine, after: endOffset + end[0].length };
 }
 
-module.exports = { linkOpenings, destinationAt, inlineDestination };
+module.exports = { inlineLinks, destinationAt };

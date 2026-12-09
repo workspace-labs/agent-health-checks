@@ -113,3 +113,73 @@ test("desktop metadata alone is empty while an ordinary draft is a candidate", t
   const skills = fixture(t, files);
   assert.deepEqual(skills.map(s => [s.folder, s.findings.map(f => f.code)]), [["ordinary", ["missing-skill-md"]]]);
 });
+
+test("F1 linked images check both destinations and an inner link wins over an outer link", t => {
+  const linked = "[![Diagram](assets/gone.png)](https://example.com/x)";
+  assert.deepEqual(broken(guide(t, linked)), [["SKILL.md", 5, "assets/gone.png"]]);
+  assert.equal(guide(t, linked, ["assets/gone.png"]).status, "Universal");
+  const local = "[![Map](map.png)](guide.md)";
+  for (const [file, missing] of [["map.png", "guide.md"], ["guide.md", "map.png"]]) {
+    assert.deepEqual(broken(guide(t, local, [file])), [["SKILL.md", 5, missing]]);
+  }
+  const inner = "[a [b](x.md) c](y.md)";
+  assert.deepEqual(broken(guide(t, inner)), [["SKILL.md", 5, "x.md"]]);
+  assert.equal(guide(t, inner, ["x.md"]).status, "Universal");
+  assert.deepEqual(broken(guide(t, '[a `[b](x.md)`](real.md "see [c](skip.md)")')), [["SKILL.md", 5, "real.md"]]);
+  assert.deepEqual(broken(guide(t, "[a [b](in.md) ![c](pic.png)](out.md) [next](end.md)")).map(r => r[2]),
+    ["in.md", "pic.png", "end.md"]);
+  assert.deepEqual(broken(guide(t, "[![pic](in.png)](\n  out.md) [end](end.md)")).map(r => r[2]),
+    ["in.png", "out.md", "end.md"]);
+});
+
+test("F2 HTML comments respect their paragraph and enclosing quote or list item", t => {
+  for (const opener of ["The opening marker is <!--.", "> <!-- note", "- <!-- note",
+    "> - <!-- note", "- > <!-- note", "1. item\n\n   <!-- note"]) {
+    const body = opener + "\n\nSee [guide](gone.md).";
+    assert.deepEqual(broken(guide(t, body)), [["SKILL.md", 7 + opener.split("\n").length - 1, "gone.md"]], opener);
+    assert.deepEqual(broken(guide(t, body, ["gone.md"])), []);
+  }
+  for (const body of ["A <!-- literal [link](live.md)", "A <!-- text\n[link](live.md)\n\n-->",
+    "A <!-- text\n# [link](live.md)\n-->", "> <!-- hidden\n[link](live.md)",
+    "- <!-- hidden\n- [link](live.md)", "> - <!-- hidden\n> - [link](live.md)"]) {
+    assert.deepEqual(broken(guide(t, body)).map(r => r[2]), ["live.md"], body);
+  }
+  for (const body of ["   <!-- block\n\n[old](hidden.md)\n-->", "> <!-- block\n> [old](hidden.md)\n> -->",
+    "- <!-- block\n\n  [old](hidden.md)\n  -->", "Inline <!-- starts\n[old](hidden.md) --> here."]) {
+    assert.deepEqual(broken(guide(t, body)), [], body);
+  }
+});
+
+test("F3 a wrapped reference destination cannot start a new Markdown block", t => {
+  const prefix = "See [g][r2].\n\n[r2]:\n";
+  for (const row of ["-", "===", "---", "10.", "<div>", "  <!-- c --> missing.md",
+    "##", "~~~", "___", "<section>"]) {
+    assert.equal(guide(t, prefix + row).status, "Universal", row);
+  }
+  for (const [row, target] of [["  target.md", "target.md"], ["<target.md>", "target.md"], ["<a>", "a"], ["+", "+"]]) {
+    assert.deepEqual(broken(guide(t, prefix + row)), [["SKILL.md", 8, target]]);
+    assert.equal(guide(t, prefix + row, [target]).status, "Universal");
+  }
+});
+
+test("F4 shell fences skip Markdown link syntax and keep standalone command paths", t => {
+  for (const lang of ["sh", "bash", "zsh"]) {
+    const open = "```" + lang + "\n";
+    const example = "See [the guide](references/gone.md).";
+    assert.equal(guide(t, open + example + "\n```").status, "Universal");
+    assert.deepEqual(broken(guide(t, open + example + "\nsh scripts/gone.sh\n```")), [["SKILL.md", 7, "scripts/gone.sh"]]);
+    assert.deepEqual(broken(guide(t, open + example + "\n```\n" + example)), [["SKILL.md", 8, "references/gone.md"]]);
+  }
+});
+
+test("F5 the documented silent label limit matches the 32 and 33 pair boundary", t => {
+  for (const file of ["REPORT-FORMAT.md", "skills/audit-agent-skills/references/compatibility.md"]) {
+    const doc = fs.readFileSync(path.join(__dirname, "..", file), "utf8");
+    assert.match(doc, /label[^.\n]*deeper than 32[^.\n]*no finding/i, file);
+  }
+  for (const depth of [32, 33]) {
+    const link = "[".repeat(depth) + "Map" + "]".repeat(depth) + "(missing.md)";
+    assert.deepEqual(broken(guide(t, link)).map(row => row[2]), depth === 32 ? ["missing.md"] : []);
+    assert.equal(guide(t, link, ["missing.md"]).status, "Universal");
+  }
+});

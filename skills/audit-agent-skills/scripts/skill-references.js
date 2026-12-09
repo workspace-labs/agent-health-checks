@@ -5,7 +5,8 @@ const path = require("path");
 const os = require("os");
 const { comparePath, inside } = require("./skill-paths");
 const { escapedMarkdown, inlineCodeLookup } = require("./skill-markdown-code");
-const { linkOpenings, destinationAt, inlineDestination } = require("./skill-markdown-links");
+const { inlineLinks, destinationAt } = require("./skill-markdown-links");
+const { advanceColumn, indentation, wrappedDestinationLine, commentLayout } = require("./skill-markdown-blocks");
 const { markdownWithoutComments, yamlWithoutComments } = require("./skill-reference-comments");
 const { readYaml } = require("./skill-yaml");
 
@@ -59,18 +60,6 @@ function fencedRows(lines, frontmatterEnd) {
   });
 }
 
-function advanceColumn(column, char) {
-  return column + (char === "\t" ? 4 - column % 4 : 1);
-}
-
-function indentation(line, start, column = 0) {
-  let end = start;
-  while (line[end] === " " || line[end] === "\t") {
-    column = advanceColumn(column, line[end++]);
-  }
-  return { end, column };
-}
-
 function indentationAfterQuote(line, start, prefix, column = 0) {
   let origin = column;
   for (const char of prefix) {
@@ -102,7 +91,7 @@ function thematicBreakSuffix(line) {
 
 // Track list content columns and the tail of the current paragraph solely for
 // unmarked word pairs. The existing tokenizer still owns links and code examples.
-function markdownProseRows(lines, frontmatterEnd, fenced, listParagraphs) {
+function markdownProseRows(lines, frontmatterEnd, fenced, listParagraphs, commentRows) {
   const items = [];
   const quotePrefix = /^(?: {0,3}>[ \t]?)+/;
   const listMarker = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
@@ -128,7 +117,6 @@ function markdownProseRows(lines, frontmatterEnd, fenced, listParagraphs) {
       prior = "";
       listFence = undefined;
       emptyItem = false;
-      htmlComment = false;
       quoteDepth = depth;
     }
     if (listFence && (!content || indent >= listFence.column)) {
@@ -139,9 +127,12 @@ function markdownProseRows(lines, frontmatterEnd, fenced, listParagraphs) {
       return;
     }
     listFence = undefined;
-    if (htmlComment) {
-      htmlComment = !content.includes("-->");
-      return;
+    if (htmlComment !== undefined) {
+      if (commentRows[i].kept >= htmlComment) {
+        if (content.includes("-->")) htmlComment = undefined;
+        return;
+      }
+      htmlComment = undefined;
     }
     if (!content && emptyItem) items.pop();
     emptyItem = false;
@@ -188,8 +179,8 @@ function markdownProseRows(lines, frontmatterEnd, fenced, listParagraphs) {
       listFence = { column: items.at(-1)?.column ?? 0, marker: fence };
     }
     if (items.length && (relative < 4 || prior)) listParagraphs.add(i);
-    if (!fenced[i] && relative < 4 && content.startsWith("<!--")) {
-      htmlComment = !content.includes("-->");
+    if (!fenced[i] && commentRows?.[i].blockStart >= 0) {
+      if (!content.includes("-->")) htmlComment = commentRows[i].depth;
       prior = "";
       return;
     }
@@ -206,16 +197,17 @@ function markdownProseRows(lines, frontmatterEnd, fenced, listParagraphs) {
 
 // The Markdown tokenizer already consumes inline links and the supported link
 // tags. Keep paths it finds in other tags and reference-link labels marked too.
-function markdownMarks(lines, frontmatterEnd, fenced) {
+function markdownMarks(lines, frontmatterEnd, fenced, sourceLines) {
   const visible = lines.map((line, i) => (i <= frontmatterEnd || fenced[i]) ? " ".repeat(line.length) : line);
   const text = visible.join("\n");
-  const tags = text.matchAll(/<!--[\s\S]*?(?:-->|$)|<\/?[a-z][\w:-]*(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi);
+  const tags = text.matchAll(/<\/?[a-z][\w:-]*(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi);
   let tag = tags.next().value;
   const labelKey = label => label.trim().replace(/\s+/g, " ").toLowerCase();
   const definitions = new Set();
   for (let i = 0; i < visible.length; i++) {
     const definition = /^ {0,3}\[([^\]]+)\]:\s*(.*)$/.exec(visible[i]);
-    if (definition && (definition[2] || /^\s*\S+$/.test(visible[i + 1] ?? ""))) definitions.add(labelKey(definition[1]));
+    const next = visible[i + 1] ?? "";
+    if (definition && (definition[2] || (/^\s*\S+$/.test(next) && wrappedDestinationLine(sourceLines[i + 1])))) definitions.add(labelKey(definition[1]));
   }
   let offset = 0;
   return i => {
@@ -315,17 +307,18 @@ function referencesIn(file, bundleFolders, knownMarkdown = null) {
   const textRows = yaml ? yamlTextRows(file.text, sourceLines) : null;
   const fenced = yaml ? null : fencedRows(sourceLines, frontmatterEnd);
   const listParagraphs = new Set();
-  const proseRows = yaml ? null : markdownProseRows(sourceLines, frontmatterEnd, fenced, listParagraphs);
+  const commentRows = yaml ? null : commentLayout(sourceLines, frontmatterEnd);
+  const proseRows = yaml ? null : markdownProseRows(sourceLines, frontmatterEnd, fenced, listParagraphs, commentRows);
   const isIndentedCode = i => !yaml && indentedCode.test(sourceLines[i]) && !listParagraphs.has(i);
   const lines = yaml ? yamlWithoutComments(sourceLines)
-    : markdownWithoutComments(sourceLines, frontmatterEnd, fenced, isIndentedCode);
+    : markdownWithoutComments(sourceLines, frontmatterEnd, fenced, isIndentedCode, commentRows);
   if (frontmatterLines.length) {
     const visible = yamlWithoutComments(frontmatterLines);
     for (let n = 0; n < visible.length; n++) lines[n + 1] = visible[n];
   }
   const inCode = inlineCodeLookup(lines);
   const labelCode = inlineCodeLookup(lines);
-  const marksForLine = guide ? markdownMarks(lines, frontmatterEnd, fenced) : null;
+  const marksForLine = guide ? markdownMarks(lines, frontmatterEnd, fenced, sourceLines) : null;
   let definitionRow = -1;
   let resumeLine = -1, resumeColumn = 0;
   for (let i = 0; i < lines.length; i++) {
@@ -403,11 +396,12 @@ function referencesIn(file, bundleFolders, knownMarkdown = null) {
         continue;
       }
       if (definition) {
-        if (start === line.length && linkKind(line.indexOf("[")) === "markdown") definitionRow = i + 1;
+        if (start === line.length && i + 1 < lines.length && wrappedDestinationLine(sourceLines[i + 1]) &&
+            linkKind(line.indexOf("[")) === "markdown") definitionRow = i + 1;
         continue;
       }
     }
-    const afterLabel = linkOpenings(line, column => labelCode(i, column));
+    const { openings, targets } = inlineLinks(lines, i, column => labelCode(i, column), continuation ? resumeColumn : 0);
     const token = /`([^`]+)`|(\[)|(?:^|[\s'"(=])((?:\$\{CLAUDE_SKILL_DIR\}\/|\.\.?\/|\/|[\p{L}\p{M}\p{N}_@+.~-]+\/)[^\s'"`\])]+|[\p{L}\p{M}\p{N}_@+~-]+(?:\.[\p{L}\p{M}\p{N}_@+-]+)+)|<(img|a)\b((?:"[^"]*"|'[^']*'|[^'"<>])*)>/giu;
     let match;
     if (continuation) token.lastIndex = resumeColumn;
@@ -423,11 +417,13 @@ function referencesIn(file, bundleFolders, knownMarkdown = null) {
           if (attr[1].toLowerCase() === wanted) add(attr[2] || attr[3] || attr[4] || "", linkKind(match.index, "html"));
         }
       } else if (match[2] !== undefined) {
-        const after = afterLabel.get(match.index);
-        if (fence || after === undefined) continue;
-        const dest = inlineDestination(lines, i, after);
-        if (!dest) continue;
-        add(dest.value, linkKind(match.index), dest);
+        const link = openings.get(match.index);
+        if (!link) continue;
+        if (!fence) {
+          const kind = linkKind(match.index);
+          for (let n = link.first; n < link.end; n++) add(targets[n].value, kind, targets[n]);
+        }
+        const { dest } = link;
         if (dest.lastLine === i) token.lastIndex = dest.after;
         else {
           resumeLine = dest.lastLine;

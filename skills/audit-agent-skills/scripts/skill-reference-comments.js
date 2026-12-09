@@ -2,7 +2,7 @@
 
 const { escapedMarkdown, codeSpanIndex, inlineCodeLookup } = require("./skill-markdown-code");
 
-const { linkOpenings, inlineDestination } = require("./skill-markdown-links");
+const { inlineLinks } = require("./skill-markdown-links");
 
 // A # starts a YAML comment at a token boundary outside quoted and block
 // scalars. Preserve the source before it so references keep their locations.
@@ -57,13 +57,19 @@ function yamlWithoutComments(lines) {
 
 // Preserve columns in partially hidden lines. Code examples can show comment
 // delimiters literally. Inside a real comment, only its terminator matters.
-function markdownWithoutComments(lines, frontmatterEnd, fenced, isIndentedCode) {
-  if (!lines.some(line => line.includes("<!--"))) return lines.slice();
+function markdownWithoutComments(lines, frontmatterEnd, fenced, isIndentedCode, layout) {
+  if (!layout) return lines.slice();
   const { starts, ends } = codeSpanIndex(lines);
   const labelCode = inlineCodeLookup(lines);
-  let inComment = false, codeEnd = 0;
+  let inComment = false, blockDepth, codeEnd = 0;
   return lines.map((line, i) => {
-    if (i <= frontmatterEnd || (!inComment && (fenced[i] || isIndentedCode(i)))) return line;
+    if (i <= frontmatterEnd) return line;
+    const row = layout[i];
+    if (blockDepth !== undefined && row.kept < blockDepth) {
+      inComment = false;
+      blockDepth = undefined;
+    }
+    if (!inComment && (fenced[i] || isIndentedCode(i))) return line;
     const tokens = /<!--|<\/?[a-z][\w:-]*(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>|\]\(|`+/gi;
     let destinations;
     tokens.lastIndex = Math.max(0, codeEnd - starts[i]);
@@ -75,8 +81,12 @@ function markdownWithoutComments(lines, frontmatterEnd, fenced, isIndentedCode) 
         if (!token) break;
         start = token.index;
         if (token[0] === "](") {
-          destinations ??= new Set(linkOpenings(line, column => labelCode(i, column)).values());
-          const dest = destinations.has(tokens.lastIndex) && inlineDestination(lines, i, tokens.lastIndex);
+          if (!destinations) {
+            destinations = new Map();
+            const { openings } = inlineLinks(lines, i, column => labelCode(i, column));
+            for (const link of openings.values()) destinations.set(link.afterLabel, link.dest);
+          }
+          const dest = destinations.get(tokens.lastIndex);
           if (dest) {
             codeEnd = starts[dest.lastLine] + dest.after;
             tokens.lastIndex = codeEnd - starts[i];
@@ -92,6 +102,8 @@ function markdownWithoutComments(lines, frontmatterEnd, fenced, isIndentedCode) 
           continue;
         }
         if (token[0] !== "<!--" || escapedMarkdown(line, start)) continue;
+        if (start === row.blockStart) blockDepth = row.depth;
+        else if (row.lastClose < start + 4 && !row.laterClose) continue;
       }
       const close = line.indexOf("-->", inComment ? 0 : start + 4);
       const end = close < 0 ? line.length : close + 3;
@@ -99,6 +111,7 @@ function markdownWithoutComments(lines, frontmatterEnd, fenced, isIndentedCode) 
       after = end;
       inComment = close < 0;
       if (inComment) break;
+      blockDepth = undefined;
       tokens.lastIndex = end;
     }
     return visible + line.slice(after);

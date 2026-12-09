@@ -41,7 +41,7 @@ Asking the agent that is about to do the work is not an answer. That's an opinio
 
 Skills Checker compares the decoded skill name with its folder, treats null optional fields as omitted, checks the shape of supplied values and counts description length in Unicode code points.
 
-It resolves nested Markdown links and wrapped reference definitions, ignores references in comments and skips folders containing only desktop metadata. English trigger wording can produce an informational note. The script checks recognize wrapped destructive commands, global JavaScript fetch calls and calls bound to Python requests imports.
+It checks images inside links, follows the inner link when links are nested, and resolves wrapped reference definitions. It skips references in Markdown and YAML comments and folders containing only desktop metadata. English trigger wording can produce an informational note. The script checks recognize wrapped destructive commands, global JavaScript fetch calls and calls bound to Python requests imports.
 
 Every project report counts the JavaScript and TypeScript files its code rules examined and names other recognized languages it saw. A Python-only or Go-only project gets a coverage finding and a **Watch** status. A mixed project can also get a coverage finding when enough of its source uses other languages.
 
