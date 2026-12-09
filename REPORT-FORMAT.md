@@ -83,6 +83,12 @@ Both terminal reports display embedded control characters, line separators and d
 
 For multiple extra fields, the message lists each field and product separated by a comma and a space. The product labels are `Claude Code` and `product unconfirmed`. The existing `allowed-tools-extension` message now reads `The Agent Skills specification marks allowed-tools as experimental`.
 
+### Skill findings in 0.18.0
+
+`invalid-field-type` is a structure error. Its message names the frontmatter field and the YAML shape found. `license` and `compatibility` require text. `metadata` requires a map. A field with the wrong shape gives the skill a Broken verdict.
+
+Name format and folder matching use the decoded YAML name, including spaces inside quotes. The 1,024-character description limit counts Unicode code points. A supplementary character such as an emoji counts once.
+
 ## Project Checker report
 
 | Top-level keys | Value |

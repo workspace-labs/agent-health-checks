@@ -17,6 +17,19 @@ const CLAUDE_FIELDS = new Set([
   "disallowed-tools", "model", "effort", "context", "agent", "background", "hooks", "paths", "shell",
 ]);
 
+// Resolve YAML 1.2 core scalar shapes only for these optional-field checks.
+// Quoted and block scalars are always text. Keep the decoded report values.
+function fieldShape(value, plain) {
+  if (Array.isArray(value)) return "list";
+  if (typeof value === "object") return "map";
+  if (plain) {
+    if (/^(?:|~|null|Null|NULL)$/.test(value)) return "null";
+    if (/^(?:true|True|TRUE|false|False|FALSE)$/.test(value)) return "boolean";
+    if (/^(?:0o[0-7]+|0x[\da-fA-F]+|[-+]?(?:\.inf|\.Inf|\.INF|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)|\.(?:nan|NaN|NAN))$/.test(value)) return "number";
+  }
+  return "text";
+}
+
 function checkFrontmatterFields(parsed, description, findings) {
   const { fm, lines } = parsed;
   if (Object.hasOwn(lines, "allowed-tools")) {
@@ -31,9 +44,16 @@ function checkFrontmatterFields(parsed, description, findings) {
       "Fields outside the Agent Skills specification: " + labels.join(", "), "SKILL.md", lines[extraFields[0]],
       "Document which product reads these fields and how to use the skill on other agents."));
   }
-  if (typeof fm.compatibility === "string" && Array.from(fm.compatibility).length > 500) {
-    findings.push(finding("structure", "error", "compatibility-too-long", "Compatibility exceeds the 500-character limit",
-      "SKILL.md", lines.compatibility, "Shorten compatibility to 500 characters or fewer."));
+  for (const [field, expected] of [["license", "text"], ["compatibility", "text"], ["metadata", "map"]]) {
+    if (!Object.hasOwn(fm, field)) continue;
+    const shape = fieldShape(fm[field], parsed.plainFields.has(field));
+    if (shape !== expected) {
+      findings.push(finding("structure", "error", "invalid-field-type",
+        `${field} must be ${expected}, found ${shape}`, "SKILL.md", lines[field], `Write ${field} as ${expected}.`));
+    } else if (field === "compatibility" && Array.from(fm.compatibility).length > 500) {
+      findings.push(finding("structure", "error", "compatibility-too-long", "Compatibility exceeds the 500-character limit",
+        "SKILL.md", lines.compatibility, "Shorten compatibility to 500 characters or fewer."));
+    }
   }
   if (typeof fm.name === "string" && /[<>]/.test(fm.name)) {
     findings.push(finding("claude", "review", "claude-name-angle-bracket",
@@ -100,16 +120,17 @@ function auditCandidate(candidate, limits) {
 
   const fm = parsed.fm || {};
   const name = scalar(fm.name) || folder;
+  const declaredName = typeof fm.name === "string" ? fm.name : name;
   const description = scalar(fm.description);
   const raw = skillFile ? skillFile.text : "";
   const skillBodyStart = raw.length - parsed.body.length;
   if (parsed.ok || parsed.issue?.code === "unverified-yaml") {
     if (!scalar(fm.name) && !parsed.unknownKeys && !parsed.unknownFields.has("name")) findings.push(finding("structure", "error", "missing-name", "Frontmatter is missing name", "SKILL.md", 2, "Add a name matching the skill folder."));
     if (!description && !parsed.unknownKeys && !parsed.unknownFields.has("description")) findings.push(finding("structure", "error", "missing-description", "Frontmatter is missing description", "SKILL.md", 2, "Describe what the skill does and when it should trigger."));
-    if (name.length > 64) findings.push(finding("structure", "error", "name-too-long", "Skill name exceeds 64 characters", "SKILL.md", lineOf(raw, "name:"), "Shorten the skill and folder name to 64 characters or fewer."));
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) findings.push(finding("structure", "error", "invalid-name", "Name must use lowercase letters, digits, and single hyphens", "SKILL.md", lineOf(raw, "name:"), "Rename the skill and folder with portable hyphen-case."));
-    if (name !== folder) findings.push(finding("structure", "error", "folder-name-mismatch", `Frontmatter name '${name}' does not match folder '${folder}'`, "SKILL.md", lineOf(raw, "name:"), "Make the frontmatter name and parent folder identical."));
-    if (description.length > 1024) findings.push(finding("structure", "error", "description-too-long", "Description exceeds the 1024-character compatibility limit", "SKILL.md", lineOf(raw, "description:"), "Shorten the description while preserving what and when."));
+    if (declaredName.length > 64) findings.push(finding("structure", "error", "name-too-long", "Skill name exceeds 64 characters", "SKILL.md", lineOf(raw, "name:"), "Shorten the skill and folder name to 64 characters or fewer."));
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(declaredName)) findings.push(finding("structure", "error", "invalid-name", "Name must use lowercase letters, digits, and single hyphens", "SKILL.md", lineOf(raw, "name:"), "Rename the skill and folder with portable hyphen-case."));
+    if (declaredName !== folder) findings.push(finding("structure", "error", "folder-name-mismatch", `Frontmatter name '${declaredName}' does not match folder '${folder}'`, "SKILL.md", lineOf(raw, "name:"), "Make the frontmatter name and parent folder identical."));
+    if (Array.from(description).length > 1024) findings.push(finding("structure", "error", "description-too-long", "Description exceeds the 1024-character compatibility limit", "SKILL.md", lineOf(raw, "description:"), "Shorten the description while preserving what and when."));
     if (!parsed.body.trim()) findings.push(finding("structure", "review", "empty-body", "SKILL.md has no instruction body", "SKILL.md", raw.split(/\r?\n/).length, "Add concise operating instructions."));
     const bodyLines = parsed.body.split(/\r?\n/).length;
     if (bodyLines > 500) findings.push(finding("structure", "review", "long-body", `SKILL.md body is ${bodyLines} lines; progressive disclosure is recommended below 500`, "SKILL.md", lineOf(raw, parsed.body), "Move detailed material into a focused reference file."));

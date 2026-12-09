@@ -68,6 +68,8 @@ The following checks cover skill loading, permissions, Markdown, persistent chan
 - `standing-file-write` notes an instruction to write to a file that can affect later sessions.
 - `look-alike-name` names another installed skill with a one-edit difference or matching look-alike characters.
 
+A Broken frontmatter verdict can identify an incorrectly shaped optional field. Use text for `license` and `compatibility` and a map for `metadata`. The decoded name must match the folder exactly. The description limit is 1,024 Unicode code points.
+
 Each skill gets one verdict.
 
 - **Broken** means a shared structural rule failed, such as invalid frontmatter or a missing bundled file. This takes precedence over all other verdicts.

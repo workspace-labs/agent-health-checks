@@ -20,14 +20,15 @@ function readYaml(source, firstLine, foldFrontmatterQuotes = false) {
   });
   const positions = new WeakMap();
   const unknownFields = new Set();
+  const plainFields = new Set();
   let issue;
   let unknownKeys = false;
   let cursor = 0;
   function flag(code, row) {
     if (!issue || (code === "invalid-yaml" && issue.code !== code)) issue = { code, line: row.line };
   }
-  function next() {
-    while (cursor < rows.length && (!rows[cursor].content || rows[cursor].content.startsWith("#"))) cursor++;
+  function next(skipComments = true) {
+    while (cursor < rows.length && (!rows[cursor].content || (skipComments && rows[cursor].content.startsWith("#")))) cursor++;
     const row = rows[cursor];
     if (row?.content.startsWith("\t")) flag("invalid-yaml", row);
     return row;
@@ -129,12 +130,22 @@ function readYaml(source, firstLine, foldFrontmatterQuotes = false) {
 
   function block(parentIndent, style, chomp) {
     const parts = [];
-    let width;
+    let width, deepestLeadingBlank;
     while (cursor < rows.length) {
       const row = rows[cursor];
       if (row.content && row.indent <= parentIndent) break;
-      if (row.content && width === undefined) width = row.indent;
-      if (row.content && row.indent < width) { flag("invalid-yaml", row); break; }
+      if (width === undefined) {
+        if (row.content) {
+          width = row.indent;
+          if (deepestLeadingBlank && deepestLeadingBlank.indent > width) flag("invalid-yaml", deepestLeadingBlank);
+        } else if (!deepestLeadingBlank || row.indent > deepestLeadingBlank.indent) {
+          deepestLeadingBlank = row;
+        }
+      }
+      if (row.content && row.indent < width) {
+        if (!row.content.startsWith("#")) flag("invalid-yaml", row);
+        break;
+      }
       parts.push(row.content ? row.text.slice(width) : "");
       cursor++;
     }
@@ -155,36 +166,45 @@ function readYaml(source, firstLine, foldFrontmatterQuotes = false) {
   function skipChildren(indent) {
     while (next() && rows[cursor].indent > indent) cursor++;
   }
-  function readValue(raw, indent, row, depth, sequenceItem = false) {
+  function readValue(raw, indent, row, depth, sequenceItem = false, rootKey) {
     const style = /^([|>])([+-]?)(?:\s+#.*)?\s*$/.exec(raw);
     if (style) return block(indent, style[1], style[2]);
     if (foldFrontmatterQuotes && /^["']/.test(raw)) {
       raw = foldQuoted(raw, indent, row);
       if (raw === undefined) return undefined;
     }
-    const child = next();
     if (!raw || raw.startsWith("#")) {
-      if (!child || child.indent < indent || (child.indent === indent && (sequenceItem || !isItem(child.content)))) return "";
+      const child = next();
+      if (!child || child.indent < indent || (child.indent === indent && (sequenceItem || !isItem(child.content)))) {
+        if (rootKey !== undefined) plainFields.add(rootKey);
+        return "";
+      }
       if (isItem(child.content) || keyPattern.test(child.content)) return collection(child.indent, depth + 1, child.indent === indent);
       cursor++;
-      return readValue(child.content, indent, child, depth);
+      return readValue(child.content, indent, child, depth, sequenceItem, rootKey);
     }
-    const initial = raw && !raw.startsWith("#") ? inline(raw, row) : "";
-    if (!child || child.indent <= indent) return initial;
+    const initial = inline(raw, row);
     if (typeof initial !== "string" || /^["']/.test(raw)) {
+      const child = next();
+      if (!child || child.indent <= indent) return initial;
       if (initial !== undefined) flag("unverified-yaml", child);
       skipChildren(indent);
       return initial;
     }
+    if (rootKey !== undefined) plainFields.add(rootKey);
     const chunks = [initial];
     let lastLine = row.line;
-    while (next() && rows[cursor].indent > indent) {
+    // Comments terminate a plain scalar. Leave any following indented text
+    // to the enclosing collection, which checks whether it may occur there.
+    let trailingComment = /(?:^|[ \t])#/.test(raw);
+    while (!trailingComment && next(false) && rows[cursor].indent > indent && !rows[cursor].content.startsWith("#")) {
       const continuation = rows[cursor++];
       const value = plain(continuation.content, continuation);
       const blankLines = continuation.line - lastLine - 1;
       chunks.push(blankLines ? "\n".repeat(blankLines) : " ");
       chunks.push(value);
       lastLine = continuation.line;
+      trailingComment = /(?:^|[ \t])#/.test(continuation.content);
     }
     return chunks.join("");
   }
@@ -201,7 +221,7 @@ function readYaml(source, firstLine, foldFrontmatterQuotes = false) {
     const raw = match[4] || "";
     if (Object.hasOwn(positions.get(target), key)) flag("invalid-yaml", row);
     positions.get(target)[key] = row.line;
-    const value = readValue(raw, indent, row, depth);
+    const value = readValue(raw, indent, row, depth, false, depth === 0 ? key : undefined);
     if (value === undefined && depth === 0) unknownFields.add(key);
     if (value !== undefined) target[key] = value;
   }
@@ -239,7 +259,7 @@ function readYaml(source, firstLine, foldFrontmatterQuotes = false) {
   let value = root ? collection(root.indent, 0) : map();
   if (next()) flag("invalid-yaml", rows[cursor]);
   if (Array.isArray(value)) { flag("unverified-yaml", root); unknownKeys = true; value = map(); }
-  return { value, issue, unknownFields, unknownKeys, positions, lines: positions.get(value) };
+  return { value, issue, plainFields, unknownFields, unknownKeys, positions, lines: positions.get(value) };
 }
 
 function parseFrontmatter(raw) {
@@ -253,7 +273,7 @@ function parseFrontmatter(raw) {
   const front = text.slice(opening[0].length, closing.index).replace(/\r?\n$/, "");
   const parsed = readYaml(front, 2, true);
   return { ok: !parsed.issue, fm: parsed.value, lines: parsed.lines, issue: parsed.issue,
-    unknownFields: parsed.unknownFields, unknownKeys: parsed.unknownKeys,
+    plainFields: parsed.plainFields, unknownFields: parsed.unknownFields, unknownKeys: parsed.unknownKeys,
     body: text.slice(end.lastIndex).replace(/^\n/, ""), front };
 }
 
