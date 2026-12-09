@@ -76,6 +76,32 @@ test("OUT-4 grouped imports name five different places and point to JSON", t => 
   assert.match(humanReport(report), /findings? not shown; run with --json for every finding/);
 });
 
+test("N1 different broken imports use a neutral terminal heading", t => {
+  const source = Array.from({ length: 30 }, (_, i) => `require('./gone${i}');`).join("\n");
+  const report = auditProject({ path: fixture(t, { "app.js": source }) });
+  const terminal = humanReport(report);
+  assert.equal(terminal.split("\n").find(line => line.startsWith("[HIGH · confirmed]")),
+    "[HIGH · confirmed] Relative imports do not resolve ×24 different places");
+  assert.ok(terminal.includes('    "app.js":1 · Relative import does not resolve: "./gone0"'));
+  assert.ok(terminal.includes("    +19 more; full list in --json"));
+});
+
+test("N1 identical import messages keep the quoted terminal heading", t => {
+  const report = auditProject({ path: fixture(t, {
+    "app.js": 'require("./gone");\nrequire("./gone");\n',
+  }) });
+  assert.ok(humanReport(report).split("\n").includes(
+    '[HIGH · confirmed] Relative import does not resolve: "./gone" ×2 different places'));
+});
+
+test("N1 a different code with mixed messages also uses a neutral terminal heading", t => {
+  const report = auditProject({ path: fixture(t, {
+    "package.json": '{"bin":{"first":"./gone1.js","second":"./gone2.js"}}',
+  }) });
+  const heading = humanReport(report).split("\n").find(line => line.startsWith("[HIGH · confirmed]"));
+  assert.equal(heading, "[HIGH · confirmed] Package bin entries are missing ×2 different places");
+});
+
 test("LIM-10 OUT-10 boundary lists show a count and ten examples while JSON keeps every path", t => {
   const paths = Array.from({ length: 12 }, (_, i) => numbered(i));
   const files = { "package.json": packageWithTests,
@@ -197,11 +223,25 @@ for (const [name, text, line, column] of [
   });
 }
 
-test("OUT-11 missing roots and failed reads give only the relative place and error code", t => {
-  const root = fixture(t, { "closed/item.txt": "", "file.txt": "" });
-  const missing = auditProject({ path: path.join(root, "empty") });
-  assert.equal(find(missing, "project-unavailable").message, "Project root is unavailable: . (ENOENT).");
+test("N2 unavailable roots name the requested folder and retain the filesystem error code", t => {
+  const root = fixture(t);
+  const missingPath = path.join(root, "missing");
+  const statSync = fs.statSync;
+  t.mock.method(fs, "statSync", (name, ...args) => {
+    if (name === root) throw Object.assign(new Error(`Cannot open ${name}`), { code: "EACCES" });
+    return statSync(name, ...args);
+  });
+  for (const [requested, code] of [[missingPath, "ENOENT"], [root, "EACCES"]]) {
+    const report = auditProject({ path: requested });
+    const message = `Project root is unavailable: the requested folder could not be opened (${code}).`;
+    assert.equal(find(report, "project-unavailable").message, message);
+    assert.ok(humanReport(report).split("\n").includes(`[HIGH · confirmed] ${message}`));
+    assert.equal(report.root, requested);
+  }
+});
 
+test("OUT-11 failed reads give only the relative place and error code", t => {
+  const root = fixture(t, { "closed/item.txt": "", "file.txt": "" });
   const readdirSync = fs.readdirSync;
   const openSync = fs.openSync;
   t.mock.method(fs, "readdirSync", (name, ...args) => {

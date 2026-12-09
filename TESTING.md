@@ -11,6 +11,16 @@ node --test
 
 Run from the repository root. The suite uses Node’s built-in test runner and creates its fixtures in the system temporary directory. See the dated runs below for the exact versions tested.
 
+## Project Checker Round 3b · Fix Round 1 · 0.17.0 · 2026-12-09
+
+On `f242fab`, the new N1 regressions for different broken imports and mixed bin messages failed because each heading used its first finding's message. The new N2 regression failed because the unavailable diagnostic used `.`. The N1 control for identical import messages passed.
+
+The existing `terminal groups equal codes, retains every high group and puts unread sources next` test now expects a neutral heading for the mixed group. The missing-root pin from `OUT-11 missing roots and failed reads give only the relative place and error code` moved to `N2 unavailable roots name the requested folder and retain the filesystem error code`. It checks `ENOENT`, `EACCES` and the requested path in `root`.
+
+The CLI comparison on Node 24.22.1 found identical JSON for the 30-import fixture apart from `durationMs`, including the digest and all 24 emitted finding IDs. For the missing-root fixture, the report keeps the path in `root` and the diagnostic includes `ENOENT` with no path. The new diagnostic gives that unavailable report a new digest and finding ID.
+
+`node --test --test-reporter=tap` passed 1,386 of 1,386 tests on each of Node 20.20.2, 22.23.1, 24.22.1 and 26.13.1 on Apple silicon macOS 27.2.1. Each run had zero failures and zero skips.
+
 ## Project Checker Round 3b · 0.17.0 · 2026-12-09
 
 `node --test --test-reporter=tap` on Apple silicon macOS 27.2.1:

@@ -431,7 +431,7 @@ function auditProject(options = {}) {
     }
     if (!timeExpired()) rootEntries = fs.readdirSync(root, { withFileTypes: true });
   } catch (error) {
-    return unavailable(`. (${filesystemErrorCode(error)}).`);
+    return unavailable(`the requested folder could not be opened (${filesystemErrorCode(error)}).`);
   }
 
   const collected = collectProject(root, limits, rootEntries, started, options.profile, budget, true);

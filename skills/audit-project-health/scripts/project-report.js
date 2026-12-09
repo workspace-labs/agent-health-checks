@@ -90,6 +90,10 @@ const groupedDescriptions = {
   "unreadable-file": "files that could not be read",
   "workspace-artifact-excluded": "Workspace artifacts excluded",
 };
+const findingGroupHeadings = new Map([
+  ["broken-relative-import", "Relative imports do not resolve"],
+  ["missing-package-bin", "Package bin entries are missing"],
+]);
 
 // Keep the collector's public notice shape while carrying the exact path to the renderer.
 function pathNotice(rel, notice) {
@@ -210,8 +214,12 @@ function humanReport(report) {
       omitted += count;
       continue;
     }
+    const message = terminalField(first, "message");
+    const mixed = group.some(item => item.message !== first.message || terminalField(item, "message") !== message);
+    const testCode = first.message.endsWith(TEST_CODE_SUFFIX) ? TEST_CODE_SUFFIX : "";
+    const heading = mixed ? (findingGroupHeadings.get(first.code) ?? `Findings for ${first.code}`) + testCode : message;
     const repeat = count > 1 ? ` ×${count} different places` : "";
-    lines.push(`[${first.severity.toUpperCase()} · ${first.confidence}] ${terminalField(first, "message")}${repeat}`);
+    lines.push(`[${first.severity.toUpperCase()} · ${first.confidence}] ${heading}${repeat}`);
     lines.push(`  ${quoteProjectValue(first.file)}:${first.line} · ${first.category} · ${first.code}`);
     printFindingLocations(lines, first, group);
     lines.push(`  Impact: ${terminalField(first, "impact")}`, `  Verify: ${terminalField(first, "verify")}`,

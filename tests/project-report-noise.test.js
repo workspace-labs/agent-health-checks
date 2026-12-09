@@ -85,13 +85,13 @@ test("terminal groups equal codes, retains every high group and puts unread sour
   const highs = Array.from({ length: 10 }, (_, i) => finding("high-" + i, "high"));
   report.findings = [finding("low", "low"), ...highs, finding("high-0", "high", 1), finding("source-not-read", "medium")];
   const rendered = humanReport(report);
-  for (const f of highs) {
-    assert.ok(rendered.includes(f.message));
-    assert.ok(rendered.indexOf(f.message) < rendered.indexOf("source-not-read example 0"));
+  const headings = ["Findings for high-0 ×2 different places", ...highs.slice(1).map(f => f.message)];
+  for (const heading of headings) {
+    const position = rendered.indexOf(`[HIGH · recommendation] ${heading}\n`);
+    assert.ok(position >= 0 && position < rendered.indexOf("source-not-read example 0"), heading);
   }
-  assert.ok(rendered.includes("×2"));
   assert.ok(rendered.includes("Address high-0"));
-  assert.ok(!rendered.includes("high-0 example 1"));
+  assert.doesNotMatch(rendered, /high-0 example [01]/);
   assert.ok(rendered.includes("source-not-read example 0"));
   assert.match(rendered, /1 finding not shown/);
   assert.equal(report.findings.length, 13);
