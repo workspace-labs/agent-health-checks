@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.17.0] - 2026-12-09
+
+- Project Checker reports locations for counted findings, shows up to five examples in the terminal, distinguishes grouped imports, and retains complete path lists in JSON notices.
+- C4 ranks ordinary files over 1 MiB as low recommendations and turns large root lockfiles into non-actionable notices. Findings whose severity, confidence or wording changed receive new IDs. C5 reports detected languages and framework labels without changing Electron or PWA rule switches. Stack labels do not enter finding IDs.
+- C6 gives invalid JSON checker-computed line and column numbers and removes absolute paths from filesystem diagnostics and unchecked package entry notices. The affected messages, and the unavailable digest when its diagnostic changes, produce new IDs. The configured HOME value remains visible in its dedicated notice. Raw file bytes, including line endings, continue to feed the digest.
+- Documented all Project Checker codes, refreshed the skill and README, and added Node 26 to the CI matrix. Node 20 remains the compatibility minimum. Added report, coverage, command and safety regression tests.
+- Existing assertion updates, using the original locations at `b30482c`:
+  - `tests/project-report-contract.test.js:42` allows the two optional location keys. `tests/project-round3a-source-patterns.test.js:57` expects singular debugger wording in the three single-statement cases.
+  - `tests/project-bundled-evidence.test.js:26`, `tests/project-protected-names-round-1.test.js:53` and `tests/project-fix-round-1-index-config-docs.test.js:34` add the exact `paths` field to the existing notice comparisons.
+  - `tests/project-finding-messages.test.js:65` and `:74` update the singular and plural large-file wording. `tests/project-doctor.test.js:513`, `:545`, `:596` and `:615` update the four large-file message pins in asset and deliverable cases. `tests/project-round3a-coverage.test.js:88` expects low severity and recommendation confidence.
+  - `tests/project-finding-messages.test.js:84` checks stable malformed-JSON coordinates. Its read diagnostics at `:133` and `:134` expect relative paths with error codes. `tests/project-entry-checks.test.js:172` still checks the relative main entry and expects the absolute bin declaration to be named without its path.
+  - `tests/documented-commands.test.js:17` checks containment using both resolved paths. New assertions verify the project-scope refusal, the same-command guidance and the standalone README version line.
+
 ## [0.16.0] - 2026-12-09
 
 - Project Checker applies code rules in test paths and labels findings that come from test code. It gives full severity and confidence to dynamic execution, Electron settings, protected files and test-path code imported by application source.

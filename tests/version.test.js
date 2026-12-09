@@ -23,6 +23,10 @@ test("both standalone checkers and every report use the latest changelog version
   const release = changelog.match(/^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d{2}-\d{2}\r?$/m);
   assert.ok(release, "expected a dated release heading");
   assert.deepEqual(outputs, [release[1], release[1]]);
+  const readme = fs.readFileSync(path.join(repo, "README.md"), "utf8");
+  const declaredVersions = [...readme.matchAll(/^Version \*\*(\d+\.\d+\.\d+)\*\*\r?$/gm)];
+  assert.deepEqual(declaredVersions.map((match) => match[1]), [release[1]],
+    "the README Version line must match the changelog and both --version outputs");
   assert.equal(auditSkillRoots({ roots: [root] }).checkerVersion, release[1]);
   assert.equal(auditProject({ path: root }).checkerVersion, release[1]);
   assert.equal(auditProject({ path: path.join(root, "missing") }).checkerVersion, release[1]);

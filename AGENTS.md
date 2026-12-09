@@ -4,13 +4,13 @@ The two public skills live under `skills/`. Read the [scope](docs/scope.md) for 
 
 ## Test
 
-From the root of this clone, use Node.js 20 or later.
+From the root of this clone, use Node.js 20 or later. Node 20 has reached [end of life](https://nodejs.org/en/about/eol).
 
 ```sh
 node --test
 ```
 
-The [CI workflow](.github/workflows/tests.yml) runs that command on macOS, Ubuntu and Windows with Node 20, 22 and 24. Local verification also covers Node 26. Record actual results and platform-specific skips in [TESTING.md](TESTING.md).
+The [CI workflow](.github/workflows/tests.yml) runs that command on macOS, Ubuntu and Windows with Node 20, 22, 24 and 26. Record actual results and platform-specific skips in [TESTING.md](TESTING.md).
 
 ## Rules for this repository
 

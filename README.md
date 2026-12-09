@@ -2,13 +2,15 @@
 
 **An agent is only as good as the instructions it loads and the code it opens. Almost nobody checks either.**
 
-![Terminal output captured on 26 November 2026. Skills Checker rated the sample field-notes and trail-map skills Universal. Project Checker rated the sample tide-times project Watch for a missing README.](media/health-checks.png)
+![Terminal output from version 0.17.0 on 9 December 2026. Skills Checker examined the sample field-notes and trail-map skills. Project Checker rated the sample tide-times project Watch for a missing README.](media/health-checks.png)
 
 This is a working pattern for auditing both — with two read-only checkers that produce evidence a person can act on, and no authority to change anything they find.
 
 It is tool-agnostic. Nothing here depends on a particular model, CLI, or framework.
 
-Both checkers live in [`skills/`](skills) and run on Node.js 20 or later. Version **0.10.0**.
+Both checkers live in [`skills/`](skills).
+
+Version **0.17.0**
 
 ---
 
@@ -37,7 +39,7 @@ Asking the agent that is about to do the work is not an answer. That's an opinio
 | **Skills Checker** | The instructions agents load | Structure, trigger wording, safety signals, portability, cross-model compatibility |
 | **Project Checker** | JavaScript and TypeScript projects | Structure, broken local references, risky patterns, testing gaps, performance signals, maintainability |
 
-Every project report counts the JavaScript and TypeScript files its code rules examined and names other recognized languages it saw. A Python-only or Go-only project gets a coverage finding and a **Watch** status. A mixed project gets a coverage notice.
+Every project report counts the JavaScript and TypeScript files its code rules examined and names other recognized languages it saw. A Python-only or Go-only project gets a coverage finding and a **Watch** status. A mixed project can also get a coverage finding when enough of its source uses other languages.
 
 **Two, not one.** Instructions and source code are different material with different risks, and one report that mixes them serves neither. Separate checkers get precise triggers, tighter boundaries, and a report you can read in one sitting.
 
@@ -89,7 +91,7 @@ Both commands refuse unknown options. Run either with `--help` or `--version` al
 
 ## Install
 
-Use Node.js 20 or later. CI runs Node 20, 22 and 24 on macOS, Ubuntu Linux and Windows. Node 26 is also checked locally. [Testing record](TESTING.md)
+Node.js 20 is the minimum and has reached [end of life](https://nodejs.org/en/about/eol). CI runs Node 20, 22, 24 and 26 on macOS, Ubuntu Linux and Windows. [Testing record](TESTING.md)
 
 To install both skills for your agent, run the command below and choose the agent when prompted. The skills CLI discovers this repository’s two `skills/<name>/SKILL.md` packages. [Vercel CLI reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) · [Skill discovery](https://github.com/vercel-labs/skills/blob/main/docs/creating-skills.md#skill-discovery)
 

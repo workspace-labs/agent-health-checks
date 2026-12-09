@@ -7,17 +7,24 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
-function readInstructions(dir) {
-  const skillMd = fs.realpathSync(path.join(dir, "SKILL.md"));
-  const text = fs.readFileSync(skillMd, "utf8");
+function isInside(parent, child) {
+  const relative = path.relative(parent, child);
+  return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+}
+
+function readInstructions(dir, project) {
+  const skillDir = fs.realpathSync(dir);
+  const text = fs.readFileSync(path.join(skillDir, "SKILL.md"), "utf8");
   const link = text.match(/\[bundled scanner\]\(([^)]+)\)/);
   assert.ok(link, "instructions must identify the bundled scanner");
-  const skillDir = path.dirname(skillMd);
   const checker = fs.realpathSync(path.join(skillDir, link[1]));
-  assert.ok(checker.startsWith(skillDir + path.sep), "scanner must belong to the trusted skill");
+  assert.ok(isInside(skillDir, checker), "scanner must belong to the trusted skill");
+  if (project) {
+    assert.ok(!isInside(fs.realpathSync(project), checker), "scanner must be outside the project");
+  }
   const commands = [...text.matchAll(/^[ \t]*```bash\r?\n([\s\S]*?)^[ \t]*```/gm)]
     .flatMap(block => block[1].trim().split(/\r?\n/).map(line => line.trim()));
-  return { checker, commands };
+  return { checker, commands, text };
 }
 
 function run(command, cwd, env, expectedExit = 0) {
@@ -88,4 +95,53 @@ test("published skill commands run the bundled checkers from either working dire
     assert.equal(report.status, "Needs attention");
     assert.ok(report.findings.some(f => f.message.includes("missing.js")));
   }
+});
+
+const projectSkill = path.join(__dirname, "..", "skills", "audit-project-health");
+
+test("DOC-03 published path instructions accept a linked skill and refuse a project-scope copy", t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "documented install shapes "));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const project = path.join(temp, "sample project");
+  const copied = path.join(temp, "copied skill");
+  const linked = path.join(temp, "linked skill");
+  const local = path.join(project, ".agents", "skills", "audit-project-health");
+  fs.mkdirSync(project);
+  fs.cpSync(projectSkill, copied, { recursive: true });
+  fs.symlinkSync(copied, linked, process.platform === "win32" ? "junction" : "dir");
+  fs.writeFileSync(path.join(project, "README.md"), "# Sample\n");
+
+  const copy = readInstructions(copied, project);
+  const link = readInstructions(linked, project);
+  assert.equal(link.checker, copy.checker);
+  assert.match(link.text, /Resolve the real path of that folder/);
+  assert.match(link.text, /Stop if the resolved scanner is outside the resolved skill folder or inside the project/);
+  assert.match(link.text, /The scanner is inside the project you asked me to check\. Use a trusted copy of the skill outside that project, then retry\./);
+  const output = run(link.commands[1], temp, { ...process.env, CHECKER: link.checker, PROJECT: project,
+    PATH: path.dirname(process.execPath) + path.delimiter + process.env.PATH });
+  assert.equal(JSON.parse(output).status, "Healthy");
+
+  fs.cpSync(projectSkill, local, { recursive: true });
+  assert.throws(() => readInstructions(local, project), /scanner must be outside the project/);
+  const planted = path.join(temp, "skill with escaping scanner");
+  fs.mkdirSync(planted);
+  fs.copyFileSync(path.join(projectSkill, "SKILL.md"), path.join(planted, "SKILL.md"));
+  fs.symlinkSync(path.join(local, "scripts"), path.join(planted, "scripts"),
+    process.platform === "win32" ? "junction" : "dir");
+  assert.throws(() => readInstructions(planted, project), /scanner must belong to the trusted skill/);
+});
+
+test("DOC-09 published commands explain how to run from a fresh shell", t => {
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), "documented absolute paths "));
+  t.after(() => fs.rmSync(project, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(project, "README.md"), "# Sample\n");
+  const { checker, text } = readInstructions(projectSkill, project);
+  assert.match(text, /Set `PROJECT` and `CHECKER` in the same command as the run, or write their absolute paths directly in the `node` line\./);
+  const env = { ...process.env };
+  delete env.CHECKER;
+  delete env.PROJECT;
+  const result = spawnSync(process.execPath, [checker, "--path", project, "--json"], { env, encoding: "utf8" });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).status, "Healthy");
 });

@@ -92,18 +92,22 @@ For multiple extra fields, the message lists each field and product separated by
 | `digest` | 64 lowercase hexadecimal characters, produced by SHA-256. |
 | `status`, `statusKey`, `stack` | Display label, machine key and array of detected stack labels. An unavailable root reports `["Unknown"]`. |
 | `summary` | Integer counts named `findings`, `confirmed`, `likely`, `recommendation` and `high`. The last counts both high and critical findings. |
-| `findings`, `notices` | Arrays. Each notice carries `code` and `message` and may include `actionable`, `classification` and `count`. Repeated single-path notices of one code share a count and at most ten example paths. |
+| `findings`, `notices` | Arrays. Each notice carries `code` and `message` and may include `actionable`, `classification`, `count`, `paths` and `size`. A path-list notice carries its full list in `paths`. Its terminal line shows the count and up to ten example paths. |
 | `limits` | Numeric bounds named `maxFiles`, `maxFileBytes`, `maxTotalBytes` and `maxDurationMs`. |
-| `scan` | Contains `complete`, `stoppedBy` and `unjudgedSources`. `complete` is false if a bound stopped the audit or the project was unavailable. `stoppedBy` lists each reached scan bound in this order: `files`, `bytes`, `time`, `wall`. `unjudgedSources` lists every discovered eligible runtime source path whose read or code checks did not finish, sorted by path. These fields do not affect the digest or finding IDs. |
+| `scan` | Contains `complete`, `stoppedBy` and `unjudgedSources`. `complete` is false if a bound stopped the audit or the project was unavailable. `stoppedBy` lists each reached scan bound in this order: `files`, `bytes`, `time`, `wall`. `unjudgedSources` lists every discovered eligible source path whose read or code checks did not finish, including test code, sorted by path. These fields do not affect the digest or finding IDs. |
 | `fileCount`, `totalBytes`, `durationMs`, `disclaimer` | Collected file count, bytes counted by the scan, elapsed wall time for the whole audit in milliseconds (including rules and report preparation) and a static-analysis disclaimer. |
+
+`root` contains the full folder path, including the account name when the path is inside a user directory.
+
+`durationMs` is measured on each run and can change even when the project stays the same, so compare reports without it.
 
 Status keys and labels are `healthy` (Healthy), `watch` (Watch), `attention` (Needs attention) and `unavailable` (Unavailable). A confirmed or high/critical finding produces Needs attention. Other findings produce Watch. An accessible project with zero findings reports Healthy.
 
-Each finding has `code`, `category`, `severity`, `confidence`, `message`, `file`, `line`, `impact`, `verify`, `recommendation` and `id`. Severity ranks are `critical`, `high`, `medium` and `low`. The current rules emit the latter three. Confidence values are `confirmed`, `likely` and `recommendation`. The file is a project-relative path with forward slashes, or `.` for project-level evidence. Lines begin at 1. A counted finding can point only to its first example.
+Each finding has `code`, `category`, `severity`, `confidence`, `message`, `file`, `line`, `impact`, `verify`, `recommendation` and `id`. Severity ranks are `critical`, `high`, `medium` and `low`. The current rules emit the latter three. Confidence values are `confirmed`, `likely` and `recommendation`. The file is a project-relative path with forward slashes, or `.` for project-level evidence. Lines begin at 1. A counted finding also carries `locations` with up to 50 objects containing `file` and `line`, in path and line order. Large-file locations also carry `size` in bytes. When the array is capped, `moreLocations` gives the number left out.
 
-**Identity.** Resolve a project finding using the report's `digest` together with its finding `id`. The ID is the first 24 lowercase hex characters of SHA-256 over the UTF-8 JSON object containing `reportDigest` followed by the ten finding fields listed above in order, ending with `recommendation`. This makes the rule code, exact message, location and all other finding text significant. Project findings have no axis or list of install locations.
+**Identity.** Resolve a project finding using the report's `digest` together with its finding `id`. The ID is the first 24 lowercase hex characters of SHA-256 over the UTF-8 JSON object containing `reportDigest` followed by the ten finding fields listed above in order, ending with `recommendation`. A change to any of those ten fields or to the report digest changes the ID. `locations`, `moreLocations` and notice `paths` are outside the ten fields and do not feed the digest. Project findings have no axis or list of install locations.
 
-The report digest hashes the collected relative paths paired with their file digests, sorted in UTF-16 code-unit order on the paths. A NUL separates each path and digest and each pair. Read file bytes contribute a SHA-256 hex digest. Binary files, protected names and oversized files contribute size markers such as `binary:3`, `secret:4` and `oversized:5`. An empty collection hashes `empty:<real root>`. An unavailable root hashes `unavailable:<requested absolute path>:<error message>`. An unavailable digest depends on the path and error text. Desktop metadata files (`.DS_Store`, `Thumbs.db`, and `desktop.ini`) contribute neither paths nor bytes.
+The report digest hashes the collected relative paths paired with their file digests, sorted in UTF-16 code-unit order on the paths. A NUL separates each path and digest and each pair. Read file bytes contribute a SHA-256 hex digest. Any raw byte change to a read file, including a change from LF to CRLF, changes the digest and all finding IDs. Binary files, protected names and oversized files contribute size markers such as `binary:3`, `secret:4` and `oversized:5`. An empty collection hashes `empty:<real root>`. An unavailable root hashes `unavailable:<requested absolute path>:<diagnostic>`. For a filesystem failure, the diagnostic uses its error code, or `UNKNOWN` when unavailable. Desktop metadata files (`.DS_Store`, `Thumbs.db`, and `desktop.ini`) contribute neither paths nor bytes.
 
 **CLI.** Use `node scripts/audit-project.js --path <folder>` with optional `--json`, `--id <id>`, `--name <name>`, `--profile workspace`, `--max-files <n>`, `--max-file-bytes <n>`, `--max-total-bytes <n>` and `--max-duration-ms <n>`. All value options accept either a space or an equals sign. Limits are positive decimal whole numbers. Defaults are 2,400 files including links, 524,288 bytes per file, 14 MiB of text in total and 1,600 ms of checker CPU time (user plus system). Directory listing uses at most half the CPU budget. Once a runtime source has been read, the collector stops additional reads at three quarters of the configured CPU budget to leave time for judgment. Reaching either phase limit marks the scan incomplete even if judgment finishes below the full CPU limit. If listing stops early, the checker can continue with the files found so far. The wall-clock ceiling is ten times the CPU limit, 16,000 ms by default, and is checked between disk operations. A disk operation already in progress can run past the ceiling. Files detected as binary by extension or by sniffing do not consume the text budget.
 
@@ -115,96 +119,97 @@ Unknown options, missing values, invalid profiles and invalid limits produce a d
 
 The supported package declaration `projectDoctor.intentionalLargeAssets` keeps its original key for compatibility with existing manifests and the owner’s app.
 
-**Coverage in 0.8.0.** The optional module property `profile: "workspace"` enables the same layout rules as the CLI. An unknown module profile returns Unavailable and names the value. Both entry points refuse the home directory and its ancestors by directory identity, including the volume that holds home. On Windows, this includes the resolved home drive and accepts other drive roots. When home cannot be resolved, the checker still refuses filesystem roots (every drive root on Windows) and reports a non-actionable `home-not-resolved` notice.
+**Coverage in 0.8.0.** The optional module property `profile: "workspace"` enables the same layout rules as the CLI. An unknown module profile returns Unavailable and identifies the invalid option. Both entry points refuse the home directory and its ancestors by directory identity, including the volume that holds home. On Windows, this includes the resolved home drive and accepts other drive roots. When home cannot be resolved, the checker still refuses filesystem roots (every drive root on Windows) and reports a non-actionable `home-not-resolved` notice.
 
-The `home-not-resolved` JSON notice uses these message templates.
+File and directory read diagnostics use project-relative names and error codes. A failed root lookup identifies the root as `.` in its diagnostic. The `home-not-resolved` notice is the exception that shows a machine path. It includes the configured `HOME` value so the person can identify the setting that failed.
 
 - Windows uses `Could not resolve the home folder (HOME=<value>); the home-folder guard still refuses every drive root.`
 - Other platforms use `Could not resolve the home folder (HOME=<value>); the home-folder guard checked filesystem roots only.`
 
-| Finding code | Severity and confidence | Exact message |
-|---|---|---|
-| `project-root-refused` | High, confirmed | `This folder is too broad to audit. Name the project folder itself.` |
-| `source-not-read` | Medium, recommendation | `<n> JavaScript or TypeScript source files were not read: <paths>` |
+The broad-root refusal and unread-source summary point to `.`. A single unread source uses `1 JavaScript or TypeScript source file was not read: <path>`. Paths are sorted and comma-separated. More than five append ` and <m> more` after the fifth. The count covers identified eligible files. A deadline can prevent discovery of additional paths. File slots and text bytes go to the root `package.json` first, then runtime source: files at the project root, files under the root `src/`, and other source files, in path order within each group. Other package and manifest files come next and all remaining files come last. Traversal metadata needed to identify exclusions has a separate budget.
 
-Both findings point to `.`. A single source uses `1 JavaScript or TypeScript source file was not read: <path>`. Paths are sorted and comma-separated. More than five append ` and <m> more` after the fifth. The count covers identified eligible files. A deadline can prevent discovery of additional paths. File slots and text bytes go to the root `package.json` first, then runtime source: files at the project root, files under the root `src/`, and other source files, in path order within each group. Other package and manifest files come next and all remaining files come last. Traversal metadata needed to identify exclusions has a separate budget.
-
-Unavailable findings use the impact `The checker cannot inspect or verify this folder.` and verification instruction `Check that --path names an existing folder you can read.`. An oversized file, binary file or unresolved link produces a notice for that skip. Independent rules can still identify a large asset or unread source. The terminal groups findings by code, protects high-severity groups and places unread source immediately after them. JSON retains each finding. The terminal quotes project-provided values within messages, escapes hidden controls and cuts lines after 300 characters with a reference to the full JSON text.
+Unavailable findings use the impact `The checker cannot inspect or verify this folder.` and verification instruction `Check that --path names an existing folder you can read.`. An oversized file, binary file or unresolved link produces a notice for that skip. Independent rules can still identify a large asset or unread source. The terminal groups findings by code, protects high-severity groups and places unread source immediately after them. It shows up to five locations for each counted finding and up to five distinct import examples for a group of broken imports. An omitted-findings line directs readers to `--json`, which retains every emitted finding and up to 50 locations per counted finding. The terminal quotes project-provided values within messages, escapes hidden controls and cuts lines after 300 characters with a reference to the full JSON text.
 
 **CommonJS exports.** `auditProject`, `collectProject`, `humanReport`, `isIntentionalReferenceData` and `resolveFinding` are synchronous functions. The module also exports the `DEFAULT_LIMITS` object. A successful `resolveFinding(report, { digest, findingId })` returns `{ report, finding }`. An unmatched digest or ID returns `null`.
 
-### Project rules and notices added in 0.4.0
+### Project Checker codes
 
-The following are the exact message templates. Angle brackets mark values supplied by the scan. Both findings use severity `high`, confidence `confirmed` and file `package.json`.
+For findings, severity and confidence refer to the main application evidence. Rules that also tag test-code evidence can use a lower severity and confidence for that evidence. A dash means that a code has no finding severity or confidence. Classification labels describe why an entry was handled a certain way and are separate from rule codes.
 
-| Finding code | Message |
-|---|---|
-| `missing-package-bin` | `package.json declares a missing bin entry: <entry>` |
-| `unreadable-package-json` | `Cannot read package.json as UTF-8 JSON because <reason>.` |
+| Code | Meaning | Severity | Confidence | Notice also counts as a finding? |
+|---|---|---|---|---|
+| `below-threshold` | Console or TODO/FIXME counts stayed below their finding threshold. | — | — | No |
+| `binary-source-skipped` | A file was skipped because it was recognized as binary. | — | — | No |
+| `broken-import-limit` | The scan found more than 24 broken relative imports. | — | — | No |
+| `broken-relative-import` | A required relative target could not be resolved. Test-code findings use low severity and likely confidence. | High | Confirmed | Finding only |
+| `bundled-files-not-judged` | Minified or bundled source was retained in the inventory and skipped by code rules. | — | — | No |
+| `code-coverage` | Number of files that completed both code passes, test-code coverage and recognized unchecked languages. | — | — | No |
+| `code-not-examined` | Recognized programming languages outside JavaScript and TypeScript meet the coverage threshold. | Low | Recommendation | Finding only |
+| `debug-residue` | At least one executable debugger or four console.log calls remain. | Low | Recommendation | Finding only |
+| `dynamic-code-execution` | An executable dynamic evaluation primitive was found. | High | Likely | Finding only |
+| `electron-context-isolation` | An Electron renderer disables context isolation. | High | Likely | Finding only |
+| `electron-node-integration` | An Electron renderer enables Node integration. | High | Likely | Finding only |
+| `electron-sandbox-disabled` | An Electron renderer explicitly disables sandboxing. | High | Likely | Finding only |
+| `electron-web-security` | An Electron renderer disables web security. | High | Likely | Finding only |
+| `empty-catch` | An empty catch block discards its error. Test-code findings use low severity. | Medium | Likely | Finding only |
+| `file-not-checked` | A name check was inconclusive, a package entry points to an absolute path, directory listing stopped, or file reading stopped to reserve time for code rules. | — | — | No |
+| `folders-not-judged` | Code rules excluded recognized output, cache, dependency or sample directories. | — | — | No |
+| `git-ignored-folders` | Root or nested Git ignore rules excluded folders from the scan. | — | — | No |
+| `home-not-resolved` | The configured home could not be resolved and the filesystem-root refusal still applies. | — | — | No |
+| `ignore-lines-not-applied` | Broad Git ignore lines or lines beyond the supported bound were left unapplied. | — | — | No |
+| `import-not-built` | A relative import points into known output that has yet to be built. | — | — | No |
+| `import-not-checked` | The checker could not verify a relative target or its lookup anchor. | — | — | No |
+| `import-optional-absent` | A visibly guarded relative load is absent. | — | — | No |
+| `intentional-large-asset` | Project evidence explains why a large asset is intentionally retained. | — | — | No |
+| `large-project-files` | Files over 1 MiB remain after excluding protected names, known root lockfiles and classified assets. | Low | Recommendation | Finding only |
+| `large-root-lockfile` | A recognized lockfile beside the root package.json is over 1 MiB. The notice gives its size in bytes in `size`. | — | — | No |
+| `malformed-package-json` | The root manifest is invalid JSON. The checker reports its one-based line and column. | High | Confirmed | Finding only |
+| `metadata-limit` | Artifact metadata reached its separate bound and unverified paths stayed in the scan. | Low | Recommendation | Yes |
+| `missing-lockfile` | Declared dependencies have no recognized root lockfile. A recognized lockfile above the package reduces the rank to low and recommendation. | Medium | Likely | Finding only |
+| `missing-package-bin` | A declared package command resolves to a missing project file. | High | Confirmed | Finding only |
+| `missing-package-entry` | The declared package main entry resolves to a missing project file. | High | Confirmed | Finding only |
+| `missing-readme` | No recognized README was found at the root. | Low | Recommendation | Finding only |
+| `missing-test-script` | The package lacks a usable test script. | Medium | Recommendation | Finding only |
+| `nested-electron-package` | A nested manifest enabled Electron source checks within its package. | — | — | No |
+| `nested-packages-not-judged` | Nested manifests did not receive project-level package checks. | — | — | No |
+| `non-production-large-asset` | Large files under non-production trees were excluded from the large-file finding. | — | — | No |
+| `oversized-text` | A text file exceeded the per-file read limit. | — | — | No |
+| `package-entry-not-built` | A package entry points into known output that has yet to be built. | — | — | No |
+| `package-not-examined` | The root package metadata could not be used for package checks. | Low | Recommendation | Finding only |
+| `project-artifact-excluded` | Recognized generated or packaged project material was excluded. | — | — | No |
+| `project-root-refused` | The requested root was too broad to scan. | High | Confirmed | Finding only |
+| `project-unavailable` | The root is unavailable or module usage is invalid. A separate notice of this code means a time bound stopped judgment before any file was judged. | High on finding | Confirmed on finding | No |
+| `pwa-generated-at-build` | A configured tool can generate the web manifest or service worker at build time. | — | — | No |
+| `pwa-missing-manifest` | PWA tooling is present and the web manifest was not found. | Medium | Likely | Finding only |
+| `pwa-missing-worker` | PWA tooling is present and no source service worker was found. | Medium | Recommendation | Finding only |
+| `scan-limit` | One or more listing, byte, CPU or wall-clock bounds stopped the scan. | Low | Recommendation | Yes |
+| `secret-file-ignored` | Git ignores a protected-name file whose path is absent from the checked index or which is in a project without an index. Its contents were not read. | — | — | No |
+| `secret-files-present` | A protected name signals a possible secret. Its contents were not read. Only .npmrc or debug.keystore evidence uses medium severity. | High or medium | Likely | Finding only |
+| `source-not-read` | Some eligible JavaScript or TypeScript source did not complete reading or code judgment. | Medium | Recommendation | Finding only |
+| `symlink-escape` | The checker refused a link leaving the project. | Medium | Likely | Yes |
+| `symlink-skipped` | The checker skipped an in-project link. | — | — | No |
+| `symlink-unresolved` | A link could not be resolved. | — | — | No |
+| `todo-concentration` | At least eight TODO or FIXME markers appear in comments. | Low | Recommendation | Finding only |
+| `tooling-console-output` | Console calls belong to tools excluded by the explicit Electron packaging list. | — | — | No |
+| `unreadable-directory` | A directory listing failed without a filesystem error code. | Low | Recommendation | Yes |
+| `unreadable-entry` | Listed entries or directories could not be inspected. Known disappearance races stay quiet. | Low | Recommendation | Yes |
+| `unreadable-file` | A regular file could not be opened or read after discovery. | Low | Recommendation | Yes |
+| `unreadable-package-json` | The root manifest could not be read as nonempty UTF-8. | High | Confirmed | Finding only |
+| `workspace-artifact-excluded` | The workspace profile excluded a recognized backup or other Workspace artifact. | — | — | No |
+| `zip-key-document` | A file protected only by its .key suffix was recognized as a ZIP-format document from its first four bytes. | — | — | No |
 
-The values for `<reason>` are `the file is empty`, `the file is UTF-16`, `the file contains zero bytes`, `the file contains invalid UTF-8`, `access was denied` and `the file read failed`. The UTF-16 reason requires its byte-order mark. The finding points to line 1 for an unreadable manifest and the bin declaration for a missing command.
+### Package, source and boundary details
 
-These notices have `actionable: false` and do not count toward the findings total.
+An absolute bin declaration is reported as unchecked by its command key, or as `package.json bin entry` for a plain string. The notice omits the absolute path itself.
 
-| Notice code | Message |
-|---|---|
-| `package-entry-not-built` | `package.json <field> entry <entry>: not built yet, cannot confirm.` |
-| `file-not-checked` | `<subject> was not checked because the scan was incomplete or the path could not be verified.` |
-| `import-not-checked` | `Could not check relative import <specifier> in <file>.` |
-| `broken-import-limit` | `Showing 24 broken relative imports. More exist.` |
-| `binary-source-skipped` | `Skipped <file> because it looks binary.` |
+Manifest syntax uses `package.json is not valid JSON (line <l>, column <c>).` The finding still points to line 1. Manifest encoding and read failures distinguish empty files, UTF-16 byte-order marks, zero bytes, invalid UTF-8, access denial and other read failures. Package processing notices can also identify a nesting depth above 256 levels or metadata that could not be processed.
 
-`<field>` is `main` or `bin`. The possible subjects are `Root README.md`, `Dependency lockfile`, `Source service worker`, `package.json main entry <entry>` and `package.json bin entry <entry>`. The overflow notice requires at least 25 broken imports. A binary-looking package.json can produce both a skipped-file notice and a finding about its encoding.
+Known generated package entries and relative imports share the same output evidence. An internal directory import uses a package manifest only when that manifest was already collected.
 
-Each audit allows 1,024 additional directory listings and link-target reads for name checks. Cached results remain available after the budget runs out. A lookup that still requires disk access is reported as unchecked. External relative imports use names and file types only. An external link whose target would need inspection also gets an unchecked notice.
+The checker allows 1,024 additional directory listings and link-target reads for name checks. Cached results remain available after the budget runs out. Relative imports that resolve outside the scan root use filename and file-type checks without reading outside file contents. Links leaving the project are refused.
 
-### Relative import notices in 0.14.0
+Coverage includes recognized markup, style and component formats. The unchecked programming-language finding applies when unsupported code accounts for at least 20% of eligible source files or at least 50 files. It excludes HTML, CSS, Sass and Less. Findings in test code carry ` (in test code)`. The missing-README rule applies independently.
 
-| Code | When it appears |
-|---|---|
-| `import-not-built` | The first missing folder is known output. One notice per folder gives the number of relative imports that point into it and the first importer path and line. |
-| `import-optional-absent` | A visibly guarded relative load is absent. |
-| `import-not-checked` | The checker could not verify the relative target, for example after refusing a boundary-crossing link, when TypeScript mirror settings are unavailable, or when `createRequire` changes the lookup anchor. |
+A bounded scan retains verified findings. The scan-limit finding names all reached bounds. PWA absence findings require the corresponding search to be complete. A root refusal or unavailable root points to `.` and recommends verifying an existing readable folder.
 
-These notices are non-actionable. `package-entry-not-built` uses the same output evidence as `import-not-built`, including when the named package entry is the absent folder itself.
-
-
-### Project rules and notices added in 0.5.0
-
-| Code | Where it appears | Exact message template |
-|---|---|---|
-| `code-coverage` | Notice in every report | `Code rules examined <n> JavaScript/TypeScript file(s) [(<n> in test code)]. Other languages seen but not examined: <languages or none>.` |
-| `code-not-examined` | Low coverage finding, recommendation | `<languages> code was not examined.` |
-| `nested-packages-not-judged` | Notice | `Nested packages were not judged: <paths>.` |
-| `folders-not-judged` | Notice | `Code rules excluded <n> folder(s): <paths>.` |
-| `git-ignored-folders` | Notice | `Git ignore rules excluded <n> folder(s): <paths>.` |
-| `package-not-examined` | Low coverage finding, recommendation | `The root package.json was not examined because <reason>.` |
-
-The test-code count appears when positive. When discovered test files lack a complete check, the coverage notice includes their count. Findings from test code use ` (in test code)` and retain their rule code. Broken relative imports, debug residue, TODO concentration and empty catches from test code have low severity and non-confirmed confidence.
-
-`code-not-examined` applies when unsupported languages, including Vue, Svelte and Astro, account for at least 20% of code files or at least 50 files. HTML, CSS, Sass and Less are excluded from the count.
-
-`unreadable-entry` is an actionable grouped notice and finding for entries that cannot be inspected. It includes the count, filesystem error codes and up to ten example paths. `ENOENT` races stay quiet. Unreadable source and binary-looking JavaScript or TypeScript files can be listed in `source-not-read` and `scan.unjudgedSources`. MPEG transport streams remain binary media.
-
-`nested-electron-package` is a non-actionable notice naming the nested package folder where Electron source rules ran.
-
-`below-threshold` is a non-actionable notice listing nonzero console and TODO/FIXME counts below the finding thresholds. `debug-residue` starts at one executable `debugger` or four `console.log` calls. `todo-concentration` starts at eight TODO/FIXME markers in comments.
-
-`pwa-generated-at-build` is non-actionable. It names a tool that can generate a missing manifest or service worker. A parent lockfile leaves `missing-lockfile` at low severity and recommendation confidence, with the parent relative to the scanned package.
-
-Use the singular noun for one and plural for every other count. Paths and languages use fixed code-unit order, separated by a comma and a space. The two package processing reasons are `its nesting exceeds 256 levels` and `its metadata could not be processed`. Syntax errors in ordinary JSON retain the parser diagnostic. All four new notices carry `actionable: false`. They add no findings. The coverage notice includes recognized markup, stylesheet and component formats. The coverage finding lists only recognized programming languages, and only when zero files received JavaScript/TypeScript checks. The missing-README rule applies independently.
-
-For several protected files, `secret-files-present` keeps the first path as its evidence location and appends the sorted paths to its verification instruction. The time bound covers collection and rules. One `scan-limit` finding names all stopping bounds. A single stopping bound retains its existing message, with a new message for the wall-clock ceiling. A verified absence remains valid after a stop. Unfinished checks are disclosed. PWA manifest and service worker absence still needs a complete search.
-
-A regular file protected solely by its `.key` extension receives one non-actionable `zip-key-document` notice if its first four bytes match the ZIP signature. Its digest contribution is the binary size marker. Short, unreadable and nonmatching files retain the protected size marker and secret finding.
-
-### Folder and bundle notices in 0.14.0
-
-| Code | When it appears |
-|---|---|
-| `ignore-lines-not-applied` | A wildcard-only line was skipped for folder matching. The notice identifies the line in its ignore file. |
-| `bundled-files-not-judged` | Runtime source with a minified name, a code line over 5,000 characters in the first 64 KiB, or a recognized webpack or Browserify marker in code was skipped by the code rules. The line and marker checks exclude comments, strings and recognized JSX text. The notices list those paths in groups of up to ten. |
-
-Both notices are non-actionable. `git-ignored-folders` now covers nested and root rules and lists the first 20 paths and the remaining count. `folders-not-judged` also names exclusions for tool caches, nested build output and app bundles. `code-coverage` counts only files that completed both the import pass and the other code rules. Cap and bundle skips therefore do not inflate the examined count.
-
-`secret-file-ignored` is a non-actionable notice naming protected files that match the ignore rules and whose paths are absent from a verifiable index, whose scan root has no `.git` entry, or whose real `.git` directory has no index. They leave `secret-files-present`. The remaining `secret-files-present` finding is medium and likely if all its paths are named `.npmrc` or `debug.keystore`. It is high and likely in other cases. The protected-name check also includes names ending in `.env` and keeps the documented template exceptions.
+Minified names, recognized webpack or Browserify markers and code lines over 5,000 characters in the first 64 KiB can identify bundled source. The marker and long-line checks exclude comments, strings and recognized JSX text. Protected-name template exceptions still apply. A short, unreadable or nonmatching .key file retains its protected-name handling.
