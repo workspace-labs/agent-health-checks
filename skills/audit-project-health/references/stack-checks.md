@@ -26,7 +26,7 @@ An import or package entry whose first missing folder is known output can receiv
 
 Project metadata proves additional artifact boundaries before traversal: an Electron dependency
 plus `build.directories.output`; a TypeScript dependency plus a test command's explicit `tsc
---outDir`; matching source/native Capacitor app IDs for Android's `.gradle` and generated web
+--outDir`; matching source/native Capacitor app IDs for Android's generated web
 assets. These rules use documented project settings. Checked 2026-11-26 against [electron-builder directories](https://www.electron.build/docs/api/app-builder-lib.interface.configuration/#directories), the [TypeScript output directory](https://www.typescriptlang.org/tsconfig/outDir.html) and [Capacitor configuration](https://capacitorjs.com/docs/config).
 
 Unsafe paths, source folders, and the declared app entry
@@ -44,9 +44,11 @@ Files above 1 MiB remain actionable unless their role is proven by project evide
 
 Projects can declare human-facing deliverables in `package.json`. The configuration key `projectDoctor` keeps its original spelling for compatibility with existing consumers. Set `projectDoctor.intentionalLargeAssets` to an array of objects such as `{"path":"docs/guide.pdf","kind":"human-deliverable"}`. The path must name an exact in-project file, and an explicit package build allowlist must exclude it. This rule applies in every profile.
 
-The coverage notice counts distinct runtime files reached by the JavaScript and TypeScript rules. Other recognized languages appear by name. Nested packages are listed together because only the root package receives project-level checks. Dependency and tool-cache names apply at any depth. The output names `dist`, `build`, `out`, `tmp`, `target`, `coverage` and `vendor` apply at the root. A nested output needs evidence from project settings. The grouped folder notice identifies encountered name-based exclusions and any sample trees excluded by the selected profile.
+The coverage notice counts runtime files that completed the JavaScript and TypeScript import pass. Other recognized languages appear by name. The import pass checks folders containing declared package main and bin entries and the root `src`, `app` and `lib` trees before other folders. It reports at most 24 broken relative imports. Bundled and minified JavaScript and TypeScript files are named in a notice and skipped by the code rules.
 
-Git documents both repository ignore files and local exclusions, including negation patterns. Checked 2026-11-26 against [Git’s ignore-file reference](https://git-scm.com/docs/gitignore). Project Checker accepts literal root-folder exclusions with an optional leading slash. A negation disables that file’s exclusions in the checker. Operating-system metadata files are omitted. See the protected-name list in the skill guide for credential handling.
+Only the root package receives project-level checks. Dependency and tool-cache names apply at every depth, including `.gradle`, `.expo`, `.angular`, `.output`, `.yarn`, `.vite`, `Pods` and `.dart_tool`. The output names `dist`, `build`, `out`, `tmp`, `target`, `coverage` and `vendor` apply at the root or when the output's parent contains a regular `package.json`, `build.gradle` or `build.gradle.kts`. A folder ending in `.app` with `Contents/Info.plist` is also excluded. The folder notice names the exclusions.
+
+Project Checker uses bounded, regular `.gitignore` files in each visited folder and the root `.git/info/exclude`. It applies Git's folder matching and ordered negation. An excluded parent prevents re-inclusion of a child. A wildcard-only folder exclusion gets a notice and is skipped. The checker still inspects individual files matched by ignore patterns. Ignored folders are named in `git-ignored-folders`, with a count beyond the first 20. Protected and oversized files inside those folders are outside the scan. A scan starting in a repository subfolder cannot see the parent repository's ignore rules. See [Git’s ignore-file reference](https://git-scm.com/docs/gitignore).
 
 ## Optional profile: workspace
 

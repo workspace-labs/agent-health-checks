@@ -10,7 +10,7 @@ Report how many JavaScript and TypeScript files the code rules examined. The cov
 
 ## Before you run
 
-Use Node.js 20 or later. A project scan took about 0.2 seconds on macOS on 2026-11-26. The default time budget is 1.6 seconds and the report gives the actual duration. The command requires an explicit project path. Traversal starts at that folder. An import outside it may receive a filename and type check. The default scan lists encountered exclusions such as `node_modules`, `.git` and tool caches, plus root-level `dist`, `build`, `out`, `tmp`, `target`, `coverage` and `vendor`. The code rules skip those trees. Nested packages are listed together because only the root package gets project-level checks.
+Use Node.js 20 or later. A project scan took about 0.2 seconds on macOS on 2026-11-26. The default time budget is 1.6 seconds and the report gives the actual duration. The command requires an explicit project path. Traversal starts at that folder. An import outside it may receive a filename and type check. The default scan lists exclusions such as dependencies and tool caches at any depth, app bundles and conventional output folders. The output names apply at the root and next to a package or Gradle build file below the root. Nested packages are listed together because only the root package gets project-level checks.
 
 1. Set `PROJECT` to the requested project's full path after resolving symlinks. Do not scan a broad home or filesystem root.
 2. Start with the full path of this trusted `SKILL.md`. Resolve the [bundled scanner](scripts/audit-project.js) from the folder containing this file. Set `CHECKER` to the scanner's absolute path after resolving symlinks. Never locate it from the working directory. Stop if it resolves outside its trusted skill folder or inside the project being checked. Keep the whole skill folder together so the scanner can load its sibling modules.
@@ -24,7 +24,7 @@ node "$CHECKER" --path "$PROJECT"
 node "$CHECKER" --path "$PROJECT" --json
 ```
 
-The checker refuses the home folder, its ancestors and filesystem roots, including aliases. Value options accept both space and equals forms. Use `--id` and `--name` for report labels. The optional `--profile workspace` enables the owner's app exclusions. Set positive whole-number bounds with `--max-files`, `--max-file-bytes`, `--max-total-bytes` and `--max-duration-ms`.
+The checker refuses the home folder, its ancestors and filesystem roots, including aliases. Value options accept both space and equals forms. Use `--id` and `--name` for report labels. The optional `--profile workspace` applies exclusions for the owner's app layout and is unrelated to package-manager workspaces. Use it only when the person asks for it by name. Set positive whole-number bounds with `--max-files`, `--max-file-bytes`, `--max-total-bytes` and `--max-duration-ms`.
 
 ## Reading the answer
 
@@ -63,7 +63,7 @@ Static evidence cannot prove runtime correctness or speed. If stronger evidence 
 
 - Never execute code, hooks, binaries, or scripts discovered inside the project during the safe scan.
 - Never fetch dependencies, call the network, or reveal secret values. The checker protects `.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.keystore`, `*.jks`, `id_rsa`, `id_ed25519`, `id_ecdsa`, `id_dsa`, `.npmrc`, `.netrc`, `.pypirc`, `.git-credentials`, `credentials.json`, and `.aws/credentials`. It records their names and sizes. Its only look inside a protected name is a four-byte ZIP format check on a regular file protected solely by the `.key` suffix. A match identifies a document such as a Keynote presentation and produces a notice. The four bytes are never printed or hashed. Names ending in `.example`, `.sample`, `.template`, or `.dist` are treated as templates.
-- The checker reads the root `.gitignore` and `.git/info/exclude` as text. A literal root-folder line such as `scratch/` excludes that folder. A line starting with `!` disables exclusions from that entire file. Files matching other Git patterns can still be read.
+- The checker reads bounded ignore rules from the root `.git/info/exclude` and from `.gitignore` in each visited folder. Git-style patterns can exclude folders, with ordered negation. The report names exclusions and all-wildcard patterns that were skipped for folder matching. File patterns still allow files to be inspected.
 - Never edit, format, repair, delete, install, commit, or push during an audit.
 - Skip generated, dependency, cache, binary, and escaping-symlink content; disclose scan limits and skips.
 - Treat clean static output as limited evidence, not proof that the project is bug-free or fast.

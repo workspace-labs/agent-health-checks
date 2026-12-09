@@ -118,25 +118,25 @@ test("demos, skill templates, caches and nested dependencies are named together"
 });
 
 for (const name of [".gitignore", ".git/info/exclude"]) {
-  test(name + " literal root folders are excluded and ordinary source still counts", t => {
+  test(name + " honors anchored, nested, and relative folders while ordinary source still counts", t => {
     const report = auditProject({ path: project(t, {
       [name]: "# local\n/scratch/\nold files/\n*.js\ninner/sub/\n",
       "scratch/app.js": "eval(value);", "old files/file.js": "eval(value);",
       "src/scratch/app.js": "require('./missing');", "inner/sub/app.js": "require('./missing');",
     }) });
-    assert.deepEqual(report.findings.map(f => f.file), ["inner/sub/app.js", "src/scratch/app.js"]);
-    assert.deepEqual(boundary(report, "git-ignored-folders"), ["Git ignore rules excluded 2 folders: old files, scratch."]);
+    assert.deepEqual(report.findings.map(f => f.file), ["src/scratch/app.js"]);
+    assert.deepEqual(boundary(report, "git-ignored-folders"), ["Git ignore rules excluded 3 folders: inner/sub, old files, scratch."]);
   });
 }
 
-test("a negation disables only the ignore file containing it", t => {
+test("a file negation does not reinclude its excluded parent folder", t => {
   const report = auditProject({ path: project(t, {
     ".gitignore": "scratch/\n!scratch/keep.js\n", ".git/info/exclude": "extra/\n",
     "scratch/app.js": "eval(value);", "extra/app.js": "eval(value);",
   }) });
   assert.deepEqual(report.findings.filter(f => f.code === "dynamic-code-execution").map(f => f.message),
-    ["1 dynamic code execution primitive was found."]);
-  assert.deepEqual(boundary(report, "git-ignored-folders"), ["Git ignore rules excluded 1 folder: extra."]);
+    []);
+  assert.deepEqual(boundary(report, "git-ignored-folders"), ["Git ignore rules excluded 2 folders: extra, scratch."]);
 });
 
 test("a symlinked info directory cannot supply ignore rules", { skip: process.platform === "win32" }, t => {

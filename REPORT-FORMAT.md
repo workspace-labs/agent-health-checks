@@ -175,3 +175,12 @@ Use the singular noun for one and plural for every other count. Paths and langua
 For several protected files, `secret-files-present` keeps the first path as its evidence location and appends the sorted paths to its verification instruction. The time bound covers collection and rules. A time stop uses the existing `scan-limit` message. The scanner suppresses missing-file findings on a time stop. The manifest check also suppresses a missing verdict when traversal was incomplete.
 
 A regular file protected solely by its `.key` extension receives one non-actionable `zip-key-document` notice if its first four bytes match the ZIP signature. Its digest contribution is the binary size marker. Short, unreadable and nonmatching files retain the protected size marker and secret finding.
+
+### Folder and bundle notices in 0.14.0
+
+| Code | When it appears |
+|---|---|
+| `ignore-lines-not-applied` | A wildcard-only line was skipped for folder matching. The notice identifies the line in its ignore file. |
+| `bundled-files-not-judged` | Runtime source with a minified name, a line over 5,000 characters in the first 64 KiB, or a recognized webpack or Browserify marker was skipped by the code rules. The notices list those paths in groups of up to ten. |
+
+Both notices are non-actionable. `git-ignored-folders` now covers nested and root rules and lists the first 20 paths and the remaining count. `folders-not-judged` also names exclusions for tool caches, nested build output and app bundles. `code-coverage` counts only files whose import pass completed. Cap and bundle skips therefore do not inflate the examined count.

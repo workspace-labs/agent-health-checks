@@ -262,14 +262,16 @@ for (const [label, provenance] of [
   ["native config absent", { nativeId: null }],
   ["app identifiers mismatch", { nativeId: "com.example.otherapp" }],
 ]) {
-  test(`Capacitor lookalike folders remain inspected when ${label}`, (t) => {
+  test(`Capacitor lookalike web assets remain inspected when ${label}`, (t) => {
     const root = temp(t, "unproven-capacitor");
     capacitorProject(root, provenance);
     const paths = ["android/.gradle/handwritten.js", "android/app/src/main/assets/public/handwritten.js"];
     for (const rel of paths) put(root, rel, "require('./missing-handwritten-file');\n");
 
     const report = auditProject({ projectPath: root });
-    assert.deepEqual(brokenImports(report).map((finding) => finding.file).sort(), paths.sort());
+    assert.deepEqual(brokenImports(report).map((finding) => finding.file), ["android/app/src/main/assets/public/handwritten.js"]);
+    assert.ok(report.notices.some(notice => notice.code === "folders-not-judged" &&
+      notice.actionable === false && notice.message.includes("android/.gradle")));
   });
 }
 

@@ -70,7 +70,7 @@ node skills/audit-agent-skills/scripts/audit-skills.js --root "candidate=$CANDID
 
 The `--root` options replace all default roots. Add another labelled `--root` for each additional installed folder. A `duplicate-name` finding identifies a name clash. **Closest descriptions** (`summary.closestPairs` in JSON) ranks possible job clashes for a person to judge.
 
-Project Checker accepts `--path`, `--id`, `--name`, `--profile workspace` and four positive whole-number limits: `--max-files`, `--max-file-bytes`, `--max-total-bytes` and `--max-duration-ms`. Value options accept both a space and an equals sign. Choose a project folder. The checker refuses filesystem roots, the home folder and every ancestor of home. Folders inside home are accepted. The optional workspace profile enables exclusions for a specific app layout. Without that profile, the same folders are scanned as ordinary project content. The `package.json` key `projectDoctor` keeps its original spelling for compatibility with existing apps.
+Project Checker accepts `--path`, `--id`, `--name`, `--profile workspace` and four positive whole-number limits: `--max-files`, `--max-file-bytes`, `--max-total-bytes` and `--max-duration-ms`. Value options accept both a space and an equals sign. Choose a project folder. The checker refuses filesystem roots, the home folder and every ancestor of home. Folders inside home are accepted. The optional workspace profile applies exclusions for the owner's app layout and is unrelated to package-manager workspaces. Use it only when the person asks for it by name. The `package.json` key `projectDoctor` keeps its original spelling for compatibility with existing apps.
 
 ## Reading the answer
 

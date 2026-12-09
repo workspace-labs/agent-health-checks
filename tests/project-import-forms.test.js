@@ -62,7 +62,7 @@ for (const count of [24, 25, 31]) {
     const expectedNotices = count === 24 ? [] : [
       { code: "broken-import-limit", actionable: false, message: "Showing 24 broken relative imports. More exist." },
     ];
-    expectedNotices.push({ code: "code-coverage", actionable: false, message: "Code rules examined 3 JavaScript/TypeScript files. Other languages seen but not examined: none." });
+    expectedNotices.push({ code: "code-coverage", actionable: false, message: `Code rules examined ${count === 24 ? 3 : 2} JavaScript/TypeScript files. Other languages seen but not examined: none.` });
     assert.deepEqual(report.notices, expectedNotices);
   });
 }

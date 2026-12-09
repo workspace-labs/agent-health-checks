@@ -10,6 +10,7 @@ const { electronRules, executableEvidence, isExplicitNodeCli } = require("./sour
 const { createPathProbe, resolveNodeEntry } = require("./project-paths");
 const { relativeImportLiterals } = require("./import-context");
 const { importProjectContext, createImportResolver, importDiskPath } = require("./import-resolution");
+const { isBundledSource, bundledSourceNotices } = require("./bundled-source");
 const { parsePackage } = require("./package-text");
 const { pathNotice, groupPathNotices, humanReport } = require("./project-report");
 
@@ -277,6 +278,25 @@ function declaredCliFiles(pkg) {
   return entries;
 }
 
+function importCheckOrder(files, pkg) {
+  const folders = new Set(["src", "app", "lib"]);
+  const bins = typeof pkg?.bin === "string" ? [pkg.bin] : Object.values(pkg?.bin || {});
+  for (const entry of [pkg?.main, ...bins]) {
+    const relative = normalizeDeclaredPath(entry);
+    if (relative) folders.add(path.posix.dirname(relative));
+  }
+  const preferredFolders = [...folders];
+  const first = [];
+  const rest = [];
+  for (const file of files) {
+    const directory = path.posix.dirname(file.rel);
+    const preferred = preferredFolders.some(folder =>
+      directory === folder || directory.startsWith(folder + "/"));
+    (preferred ? first : rest).push(file);
+  }
+  return first.concat(rest);
+}
+
 function reportVerdict(rawFindings, notices, reportDigest, timedOut) {
   // Expiration can follow an absence found earlier in the same audit.
   const absences = new Set(["missing-readme", "missing-package-entry", "missing-package-bin",
@@ -468,15 +488,21 @@ function auditProject(options = {}) {
     });
   }
 
-  const runtimeSourceFiles = collected.files.filter(file =>
-    !file.binary && !file.skipped && isRuntimeSource(file.rel, options.profile));
+  const runtimeSourceFiles = [];
+  const bundledFiles = [];
+  for (const file of collected.files) {
+    if (timeExpired()) break;
+    if (file.binary || file.skipped || !isRuntimeSource(file.rel, options.profile)) continue;
+    if (isBundledSource(file)) bundledFiles.push(file.rel);
+    else runtimeSourceFiles.push(file);
+  }
+  collected.notices.push(...bundledSourceNotices(bundledFiles));
   const examinedSources = new Set();
   const importsAwaitingOutput = new Map();
   const importLimit = 24;
   let brokenImports = 0;
-  importFiles: for (const file of runtimeSourceFiles) {
+  importFiles: for (const file of importCheckOrder(runtimeSourceFiles, pkg)) {
     if (timeExpired()) break;
-    examinedSources.add(file.rel);
     const reportedThrough = new Map();
     for (const { index, spec, spelling, optional, reanchored } of relativeImportLiterals(file.text, file.rel)) {
       if (timeExpired()) break importFiles;
@@ -516,6 +542,7 @@ function auditProject(options = {}) {
         recommendation: "Correct the import path or restore the missing module without changing unrelated imports.",
       });
     }
+    if (!timeExpired()) examinedSources.add(file.rel);
   }
   for (const [folder, { count, file, line }] of importsAwaitingOutput) {
     const imports = count === 1 ? "relative import points" : "relative imports point";
@@ -594,7 +621,6 @@ function auditProject(options = {}) {
   const cliFiles = timeExpired() ? new Set() : declaredCliFiles(pkg);
   for (const file of runtimeSourceFiles) {
     if (timeExpired()) break;
-    examinedSources.add(file.rel);
     const evidence = executableEvidence(file.text, isElectron, timeExpired);
     if (!evidence || timeExpired()) break;
     for (const [key, index] of evidence.settings) {

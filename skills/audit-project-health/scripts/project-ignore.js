@@ -1,8 +1,39 @@
 "use strict";
 
+const fs = require("node:fs");
 const path = require("node:path");
 const { isUtf8 } = require("node:buffer");
-const { gitInfoExclude, readIgnoreFile } = require("./project-context");
+
+// .git is never traversed. Read only its bounded, regular info/exclude file,
+// after checking each component so linked Git metadata cannot supply exclusions.
+function gitInfoExclude(root, limits, timeExpired) {
+  const git = path.join(root, ".git");
+  const info = path.join(git, "info");
+  try {
+    if (timeExpired() || !fs.lstatSync(git).isDirectory() || timeExpired() || !fs.lstatSync(info).isDirectory()) return undefined;
+    return readIgnoreFile(path.join(info, "exclude"), limits, timeExpired);
+  } catch (error) { return error?.code === "ENOENT" ? undefined : null; }
+}
+
+function readIgnoreFile(file, limits, timeExpired) {
+  let descriptor;
+  try {
+    const listed = timeExpired() ? null : fs.lstatSync(file);
+    if (!listed) return null;
+    if (!listed.isFile()) return undefined;
+    if (timeExpired() || fs.realpathSync(file) !== file || timeExpired()) return null;
+    descriptor = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    if (timeExpired()) return null;
+    const stat = fs.fstatSync(descriptor);
+    if (timeExpired() || !stat.isFile() || stat.ino !== listed.ino || stat.dev !== listed.dev ||
+        stat.size > Math.min(limits.maxFileBytes, limits.maxTotalBytes)) return null;
+    // The extra byte detects growth; a partial read cannot prove that no negation follows.
+    const bytes = Buffer.alloc(stat.size + 1);
+    const count = fs.readSync(descriptor, bytes, 0, bytes.length, 0);
+    return count === stat.size && !timeExpired() ? bytes.subarray(0, count) : null;
+  } catch (error) { return error?.code === "ENOENT" ? undefined : null; }
+  finally { if (descriptor !== undefined) fs.closeSync(descriptor); }
+}
 
 const FOLDER_WILDCARDS = new Set(["*", "/*", "**", "*/"]);
 
@@ -48,6 +79,7 @@ function characterSet(segment, start) {
 }
 
 function compileSegment(segment) {
+  if (!/[*?\\\[]/.test(segment)) return segment;
   const tokens = [];
   for (let index = 0; index < segment.length; index++) {
     const character = segment[index];
@@ -73,7 +105,14 @@ function compileSegment(segment) {
 function patternParts(pattern) {
   // An escaped slash still denotes a path separator. Splitting before compiling
   // makes it impossible for any single-component wildcard to cross that boundary.
-  return pattern.replace(/\\\//g, "/").split("/");
+  const parts = pattern.split("/");
+  for (let index = 0; index < parts.length - 1; index++) {
+    const component = parts[index];
+    let end = component.length;
+    while (component[end - 1] === "\\") end--;
+    if ((component.length - end) % 2) parts[index] = component.slice(0, -1);
+  }
+  return parts;
 }
 
 function compileRule(line) {
@@ -90,6 +129,7 @@ function compileRule(line) {
 }
 
 function segmentMatches(tokens, name) {
+  if (typeof tokens === "string") return tokens === name;
   // Remember the last star and extend its match as needed. Avoid evaluating an
   // untrusted wildcard as a regular expression with exponential backtracking.
   let index = 0;
@@ -149,16 +189,25 @@ function createIgnoreRules(root, limits, timeExpired) {
   const unappliedLines = [];
   let bytesRead = 0;
 
+  function store(base, rules) {
+    if (rules.length) byFolder.set(base, (byFolder.get(base) || []).concat(rules));
+  }
+
   function read(file, base) {
+    if (timeExpired()) return;
     const remaining = limits.maxTotalBytes - bytesRead;
-    if (remaining <= 0 || timeExpired()) return null;
     const budget = { maxFileBytes: limits.maxFileBytes, maxTotalBytes: remaining };
     const bytes = file === ".git/info/exclude"
       ? gitInfoExclude(root, budget, timeExpired)
       : readIgnoreFile(path.join(root, ...file.split("/")), budget, timeExpired);
-    if (!bytes) return null;
-    bytesRead += bytes.length;
-    if (bytes.includes(0) || !isUtf8(bytes)) return null;
+    if (bytes === undefined) return;
+    if (bytes) bytesRead += bytes.length;
+    if (!bytes || bytes.includes(0) || !isUtf8(bytes)) {
+      // An unread regular file might negate an earlier match, so it cannot
+      // establish exclusion by inheriting the previous rule alone.
+      store(base, [{ unread: true }]);
+      return;
+    }
     const rules = [];
     for (const [index, raw] of bytes.toString("utf8").replace(/^\uFEFF/, "").split(/\r?\n/).entries()) {
       if (timeExpired()) return null;
@@ -169,26 +218,22 @@ function createIgnoreRules(root, limits, timeExpired) {
       if (rule.broad) unappliedLines.push({ file, line: index + 1, pattern: line });
       rules.push(rule);
     }
-    byFolder.set(base, byFolder.get(base).concat(rules));
-    return bytes;
+    store(base, rules);
   }
 
   function readDirectory(directory, entries) {
     const base = path.relative(root, directory).split(path.sep).join("/");
-    if (byFolder.has(base) || timeExpired()) return {};
-    byFolder.set(base, []);
-    const exclude = !base && entries.some(entry => entry.name === ".git" && entry.isDirectory())
-      ? read(".git/info/exclude", base) : null;
-    const ignore = entries.some(entry => entry.name === ".gitignore" && entry.isFile())
-      ? read(base ? base + "/.gitignore" : ".gitignore", base) : null;
-    return { exclude, ignore };
+    if (timeExpired()) return;
+    if (!base && entries.some(entry => entry.name === ".git" && entry.isDirectory())) read(".git/info/exclude", base);
+    if (entries.some(entry => entry.name === ".gitignore" && entry.isFile())) read(base ? base + "/.gitignore" : ".gitignore", base);
   }
 
-  function ignored(rel, directory, includeBroad = false, direct = false, onlyDirectoryRule = false) {
+  function ignored(rel, directory, includeBroad, parentIncluded, onlyDirectoryRule = false) {
+    if (!byFolder.size) return false;
     const names = rel.split("/");
     // Check each ancestor first. Git cannot re-include a child of an ignored
     // directory, even if a later pattern spells out that exact child.
-    for (let depth = direct ? names.length : 1; depth <= names.length; depth++) {
+    for (let depth = parentIncluded ? names.length : 1; depth <= names.length; depth++) {
       const isDirectory = depth < names.length || directory;
       let excluded = false;
       let directoryRule = false;
@@ -198,21 +243,22 @@ function createIgnoreRules(root, limits, timeExpired) {
         const localPath = names.slice(baseDepth, depth).join("/");
         for (const rule of rules) {
           if (timeExpired()) return false;
-          if ((!rule.directoryOnly || isDirectory) && (includeBroad || !rule.broad) &&
+          if (rule.unread) excluded = null;
+          else if ((!rule.directoryOnly || isDirectory) && (includeBroad || !rule.broad) &&
               ruleMatches(rule, localPath, timeExpired)) {
             excluded = !rule.negated;
             directoryRule = rule.directoryOnly;
           }
         }
       }
-      if (timeExpired()) return false;
+      if (excluded === null || timeExpired()) return false;
       if (excluded) return !onlyDirectoryRule || directoryRule;
     }
     return false;
   }
   return {
     readDirectory,
-    ignoresDirectory: rel => ignored(rel, true),
+    ignoresDirectory: rel => ignored(rel, true, false, false),
     matchesDirectory: (rel, onlyDirectoryRule = false) => ignored(rel, true, false, true, onlyDirectoryRule),
     ignoresFile: rel => ignored(rel, false, true),
     unappliedLines,

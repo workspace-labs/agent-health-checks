@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { pathNotice } = require("./project-report");
-const { projectContext, addLiteralIgnoreFolders } = require("./project-context");
+const { projectContext } = require("./project-context");
 const { createIgnoreRules } = require("./project-ignore");
 const { hasUtf16Mark, packageReadProblem } = require("./package-text");
 
@@ -22,8 +22,10 @@ const WORKSPACE_ARTIFACT_FILE = /\.bak(?:$|-)/;
 const SKIP_DIRS = new Set([
   ".git", ".next", ".nuxt", ".svelte-kit", ".turbo", ".cache", ".parcel-cache",
   ".venv", "__pycache__", "node_modules", "DerivedData", ".idea", ".vscode",
+  ".gradle", ".expo", ".angular", ".output", ".yarn", ".vite", "Pods", ".dart_tool",
 ]);
 const ROOT_OUTPUT_DIRS = new Set(["vendor", "dist", "build", "out", "tmp", "coverage", "target"]);
+const OUTPUT_MARKERS = new Set(["package.json", "build.gradle", "build.gradle.kts"]);
 const SECRET_NAMES = /^(?:\.env(?:\..+)?|.*\.(?:pem|key|p12|pfx|keystore|jks)|id_(?:rsa|ed25519|ecdsa|dsa)|\.(?:npmrc|netrc|pypirc|git-credentials)|credentials\.json)$/i;
 const TEMPLATE_SUFFIX = /\.(?:example|sample|template|dist)$/i;
 const DESKTOP_METADATA = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
@@ -131,8 +133,7 @@ function collectProject(root, limits, rootEntries, started = Date.now(), profile
   const nestedPackages = [];
   const otherLanguages = new Set();
   const excludedFolders = new Set();
-  const rootDirectoryNames = new Set();
-  const ignoreNames = new Set();
+  const ignoredFolders = new Set();
   let packageReadError = "";
   let totalBytes = 0;
   let limited = false;
@@ -152,10 +153,19 @@ function collectProject(root, limits, rootEntries, started = Date.now(), profile
 
   function artifactContext() {
     if (!context) {
-      const canRead = rel => !timeExpired() && !(rel.includes("/") && ignoreNames.has(rel.split("/")[0]));
+      const canRead = rel => !timeExpired() && (!rel.includes("/") ||
+        !ignoreRules.ignoresDirectory(rel.slice(0, rel.lastIndexOf("/"))));
       context = projectContext(root, limits, notices, canRead, profile);
     }
     return context;
+  }
+
+  function isAppBundle(absolute) {
+    try {
+      const contents = path.join(absolute, "Contents");
+      return !timeExpired() && fs.lstatSync(contents).isDirectory() && !timeExpired() &&
+        fs.lstatSync(path.join(contents, "Info.plist")).isFile();
+    } catch { return false; }
   }
 
   function walk(dir) {
@@ -173,22 +183,18 @@ function collectProject(root, limits, rootEntries, started = Date.now(), profile
     }
     const rootLevel = dir === root;
     const parentRel = rootLevel ? "" : displayPath(root, dir) + "/";
+    const outputParent = rootLevel || entries.some(entry => OUTPUT_MARKERS.has(entry.name) && entry.isFile());
     for (const entry of entries) {
       const rel = parentRel + entry.name;
       if (entry.isFile() && isRuntimeSource(rel, profile) && !isProtectedFile(entry.name, rel) &&
           !(profile === "workspace" && WORKSPACE_ARTIFACT_FILE.test(entry.name))) unread.add(rel);
       if (!entry.isDirectory()) continue;
-      if (rootLevel) rootDirectoryNames.add(entry.name);
-      if (shouldSkipFolder(entry.name, profile) || (rootLevel && ROOT_OUTPUT_DIRS.has(entry.name)) ||
+      if (shouldSkipFolder(entry.name, profile) || (outputParent && ROOT_OUTPUT_DIRS.has(entry.name)) ||
           (isNonProductionSource(rel, profile) && !isNonProductionSource(parentRel, profile))) excludedFolders.add(rel);
     }
     if (timeExpired()) return;
-    const { exclude, ignore } = ignoreRules.readDirectory(dir, entries);
-    if (rootLevel) {
-      addLiteralIgnoreFolders(exclude, ignoreNames);
-      addLiteralIgnoreFolders(ignore, ignoreNames);
-      artifactContext();
-    }
+    ignoreRules.readDirectory(dir, entries);
+    if (rootLevel) artifactContext();
     // Inspect root files and src before a large asset tree can exhaust the budget.
     function rootPriority(entry) {
       if (entry.name === "package.json" && entry.isFile()) return -1;
@@ -243,9 +249,14 @@ function collectProject(root, limits, rootEntries, started = Date.now(), profile
         continue;
       }
       if (stat.isDirectory()) {
-        const ignored = dir === root && ignoreNames.has(entry.name);
-        const skipByName = shouldSkipFolder(entry.name, profile) || (dir === root && ROOT_OUTPUT_DIRS.has(entry.name));
-        const excluded = artifactContext().excludedDirectory(rel);
+        const ignored = ignoreRules.matchesDirectory(rel);
+        if (ignored) ignoredFolders.add(rel);
+        const skipByName = shouldSkipFolder(entry.name, profile) || (outputParent && ROOT_OUTPUT_DIRS.has(entry.name));
+        if (!ignored && !skipByName && entry.name.endsWith(".app") && isAppBundle(absolute)) {
+          excludedFolders.add(rel);
+          continue;
+        }
+        const excluded = ignored ? null : artifactContext().excludedDirectory(rel);
         if (excluded) {
           notices.push(pathNotice(rel, { code: "project-artifact-excluded", message: `Excluded ${rel}: ${excluded.reason}.`, actionable: false, classification: excluded.classification }));
           continue;
@@ -399,15 +410,24 @@ function collectProject(root, limits, rootEntries, started = Date.now(), profile
     code: "nested-packages-not-judged", actionable: false,
     message: `Nested packages were not judged: ${nestedPackages.sort().join(", ")}.`,
   });
-  const ignoredFolders = new Set([...ignoreNames].filter(name => rootDirectoryNames.has(name)));
   for (const [folders, code, label] of [
     [excludedFolders, "folders-not-judged", "Code rules excluded"],
     [ignoredFolders, "git-ignored-folders", "Git ignore rules excluded"],
   ]) {
-    if (folders.size) notices.push({
+    if (!folders.size) continue;
+    const paths = [...folders].sort();
+    const displayed = code === "git-ignored-folders" ? paths.slice(0, 20) : paths;
+    const rest = displayed.length === paths.length ? "" : `, and ${paths.length - displayed.length} more`;
+    notices.push({
       code, actionable: false,
-      message: `${label} ${folders.size} folder${folders.size === 1 ? "" : "s"}: ${[...folders].sort().join(", ")}.`,
+      message: `${label} ${folders.size} folder${folders.size === 1 ? "" : "s"}: ${displayed.join(", ")}${rest}.`,
     });
+  }
+  const unappliedLines = ignoreRules.unappliedLines;
+  if (unappliedLines.length) {
+    const lines = unappliedLines.map(({ file, line, pattern }) => `${JSON.stringify(file)}:${line} ${JSON.stringify(pattern)}`);
+    notices.push({ code: "ignore-lines-not-applied", actionable: false,
+      message: `Broad Git ignore lines not applied to folders: ${lines.join(", ")}.` });
   }
   files.sort((a, b) => compareNames(a.rel, b.rel));
   return { files, notices, ignoreRules, unreadSources: [...unread].sort(), linkCount, otherLanguages, limited, totalBytes, workerPaths, incompleteDirectories, packageReadError, durationMs: Date.now() - started };
