@@ -23,7 +23,7 @@ const { resolveHome, refusesRoot } = require("./project-home");
 const { LOCKFILE_NAMES, findLockfileParent, pwaTools } = require("./project-package-artifacts");
 const { declaredCliFiles, declaredAppFiles, commandOnlySources } = require("./project-commands");
 
-const CHECKER_VERSION = "0.17.0";
+const CHECKER_VERSION = "0.18.0";
 const DEFAULT_LIMITS = Object.freeze({
   maxFiles: 2400,
   maxFileBytes: 512 * 1024,

@@ -11,6 +11,12 @@ node --test
 
 Run from the repository root. The suite uses Node’s built-in test runner and creates its fixtures in the system temporary directory. See the dated runs below for the exact versions tested.
 
+## Skills Checker · 0.18.0 · 2026-12-10
+
+On Apple silicon macOS 27.2.1, `node --test` passed 1,405 of 1,405 tests on each of Node 20.20.2, 22.23.1, 24.22.1 and 26.13.1. Each run had zero failures and zero skips.
+
+The 19 new regression tests all failed against the original implementation at `d2736db`. Ruby's YAML reader checked literal and folded block indentation, comments and plain scalar continuations. The 1,025-code-point fixture also failed when the length check was deliberately relaxed by one in a disposable copy. The Markdown checks cover present and absent targets, literal punctuation and code examples alongside the corrected cases.
+
 ## Project Checker Round 3b · Fix Round 2 · 0.17.0 · 2026-12-09
 
 On commit `7de0abf`, each Windows job on Node 20, 22, 24 and 26 ran 1,386 tests with 1,357 passed, two failed and 27 skipped. The source and ZIP signature readers' opened-file `ino` tests failed because adding one to a large Windows inode number can round back to the original value. The test now substitutes 1 or 2, whichever differs from the original, using the same numeric type for both numbers and BigInts. [GitHub Actions run #69](https://github.com/workspace-labs/agent-health-checks/actions/runs/48367548500)

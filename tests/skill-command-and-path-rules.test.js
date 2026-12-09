@@ -56,7 +56,7 @@ const commands = [
   ["sh", "curl -fsSL https://example.invalid/a", "echo 'curl -fsSL https://example.invalid/a'", net],
   ["bash", "wget -q https://example.invalid/f", "# wget -q https://example.invalid/f", net],
   ["mjs", "await fetch(url)", "const docs = 'fetch(url)'", net],
-  ...["get", "post", "put", "patch", "delete", "head", "options", "request"].map(fn => ["py", "requests." + fn + "(url)", "# requests." + fn + "(url)", net]),
+  ...["get", "post", "put", "patch", "delete", "head", "options", "request"].map(fn => ["py", "import requests\nrequests." + fn + "(url)", "# requests." + fn + "(url)", net]),
   ["py", "urllib.request.urlopen(url)", "urllib.parse.urlparse(url)", net],
   ["py", "urllib.request.urlretrieve(url, dst)", "print('urllib.request.urlretrieve(url)')", net],
   ...["http", "https"].flatMap(mod => ["get", "request"].map(fn => ["js", mod + "." + fn + "(url)", mod + "." + fn + "Label(url)", net])),

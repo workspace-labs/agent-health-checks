@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.0] - 2026-12-10
+
+- Skills Checker handles comments at the end of block and plain YAML scalars, and rejects leading blank lines indented beyond an inferred block width. Name checks use the exact decoded value. Optional fields with an incompatible shape receive the new structure error `invalid-field-type`. The description limit counts Unicode code points.
+- Markdown links support escaped punctuation, HTML character references, nested labels and balanced destinations. Wrapped reference definitions report the destination line. List paragraphs retain live links at their content indentation. Markdown HTML comments and YAML comments no longer create missing references. Desktop metadata alone no longer creates a skill.
+- Shell checks recognize additional disk operations, forced Git cleanup and commands run through common wrappers. JavaScript fetch checks distinguish global calls from local object methods. Python requests checks follow module, alias and named imports.
+- Added English trigger forms including “requests”, “asking” and “invoked”. A fixed English word list cannot judge whether a description expresses a clear trigger across languages. A missed wording match now prints `unclear-trigger` as a NOTE. `thin-description` still requests review.
+
 ## [0.17.0] - 2026-12-09
 
 - Project Checker reports locations for counted findings, shows up to five examples in the terminal, distinguishes grouped imports, and retains complete path lists in JSON notices.

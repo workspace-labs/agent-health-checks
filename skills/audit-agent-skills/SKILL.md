@@ -72,6 +72,10 @@ A Broken frontmatter verdict can identify an incorrectly shaped optional field. 
 
 For missing references, open the reported destination line. The checker reads nested Markdown links, list paragraphs and wrapped reference definitions. It ignores references inside Markdown HTML comments and YAML comments. Folders containing only desktop metadata are skipped during discovery.
 
+The trigger-word check reads English wording only. When it finds no familiar wording it prints `unclear-trigger` as a NOTE. A short description can still receive `thin-description` at review severity.
+
+The script checks recognize destructive shell commands through common wrappers, JavaScript fetch calls made directly or through a global receiver, and Python calls to imported requests methods. The command table in the compatibility notes lists the recognized forms.
+
 Each skill gets one verdict.
 
 - **Broken** means a shared structural rule failed, such as invalid frontmatter or a missing bundled file. This takes precedence over all other verdicts.
@@ -79,7 +83,7 @@ Each skill gets one verdict.
 - **Workspace-specific** means the checker found a personal path.
 - **Claude-ready** means the Claude profile passes and the Codex profile has a finding.
 - **Codex-ready** means the Codex profile passes and the Claude profile has a finding.
-- **Universal** means the bounded scan found no issues across the six axes.
+- **Universal** means all six axes passed the bounded scan. Informational notes can still appear.
 
 An **error** records a failed rule. **Review** marks evidence that needs a person's judgment. An **info** finding prints as **NOTE** and contributes only to finding counts.
 

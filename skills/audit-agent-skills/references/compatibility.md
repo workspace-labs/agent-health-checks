@@ -40,6 +40,8 @@ The portability check reads the skill instructions, the optional interface YAML 
 
 ### Description listing budgets
 
+The English trigger-word check emits an informational note when it finds no familiar wording. Short descriptions still receive a review finding.
+
 The character totals measure the scanned names and descriptions. Formatting, file paths, model choice and settings can affect the actual listing.
 
 - Claude Code estimates its default listing budget from 1% of the model's context window. A setting can change that fraction or an environment variable can set a character count. Checked 2026-11-26 against [Claude Code skill discovery](https://code.claude.com/docs/en/skills#skill-descriptions-are-cut-short).
@@ -73,9 +75,9 @@ Of these seven checks, `load-time-command`, `frontmatter-hooks` and `unrestricte
 
 | Language | Destructive operations | Execution | Network access |
 |---|---|---|---|
-| Shell | `rm` with recursive and force options together, including separate flags, quoted commands or flags, and a leading `sudo`. Also `find -delete`, `git reset --hard`, `git push --force` and `dd if=`. | A download from `curl` or `wget` piped to a shell. | `curl` and `wget` with or without options. Package installation with `npm install`, `npm i`, `npm ci`, `npx` with a package, `pip install`, `pip3 install` or `python -m pip install`. |
-| Node | Calls to `fs.rm` and `fs.rmSync` with the recursive option set to true. | Calls to `eval` or the child_process functions `exec`, `execSync`, `execFile`, `execFileSync`, `spawn`, `spawnSync` and `fork`. Includes namespace, destructured require and named import forms. | Calls to `fetch`, or the `get` and `request` methods of `http` and `https`. |
-| Python | Calls to `shutil.rmtree`. | Calls to `os.system`, `eval`, or the subprocess methods `run`, `Popen`, `call`, `check_call`, `check_output`, `getoutput` and `getstatusoutput`. | Calls to the requests methods `get`, `post`, `put`, `patch`, `delete`, `head`, `options` and `request`, or the urllib.request methods `urlopen` and `urlretrieve`. |
+| Shell | `rm` with both recursive and force flags (including separate or quoted flags), `find -delete`, `git reset --hard`, `git push --force`, `git clean` with short force flag `f` alone or combined, or with `--force`. Also `dd` with an `if=` or `of=` operand in any position, `mkfs` and `mkfs.<type>`, and `diskutil` with `eraseDisk`, `eraseVolume`, `zeroDisk`, `randomDisk`, `secureErase`, `partitionDisk` or `reformat`. The checker looks through literal `sudo`, `xargs`, `nohup`, `time`, `nice` and `timeout` prefixes. | A download from `curl` or `wget` piped to a shell. | `curl` and `wget` with or without options. Package installation with `npm install`, `npm i`, `npm ci`, `npx` with a package, `pip install`, `pip3 install` or `python -m pip install`. |
+| Node | Calls to `fs.rm` and `fs.rmSync` with the recursive option set to true. | Calls to `eval` or the child_process functions `exec`, `execSync`, `execFile`, `execFileSync`, `spawn`, `spawnSync` and `fork`. Includes namespace, destructured require and named import forms. | Calls to bare `fetch`, `globalThis.fetch`, `window.fetch` or `self.fetch`, or the `get` and `request` methods of `http` and `https`. |
+| Python | Calls to `shutil.rmtree`. | Calls to `os.system`, `eval`, or the subprocess methods `run`, `Popen`, `call`, `check_call`, `check_output`, `getoutput` and `getstatusoutput`. | Calls to `get`, `post`, `put`, `patch`, `delete`, `head`, `options` or `request` through a requests module import (including an alias) or a named import from requests. Also the urllib.request methods `urlopen` and `urlretrieve`. |
 | PowerShell | `Remove-Item` with the `-Recurse` switch. | A download piped to a shell. | `Invoke-WebRequest` or the external download and package commands listed for shell. |
 
 One finding per rule per file points to a matching command. Matching recognizes common literal spellings. Other languages, dynamically constructed commands, runtime values and other spellings can perform the same operations.
