@@ -62,7 +62,7 @@ test("project findings keep the exact singular and plural messages", t => {
   const root = project(t, { "README.md": "", ".env": "", "a.png": large, "one.js": source });
   assert.deepEqual(messages(root), {
     "secret-files-present": "1 secret-like file is present in the project tree; contents were not read.",
-    "large-project-files": "1 project file exceeds 1 MiB; largest is a.png.",
+    "large-project-files": "1 file over 1 MiB in the project folder; largest is a.png (1.00 MiB).",
     "empty-catch": "1 empty catch block suppresses errors without evidence.",
     "dynamic-code-execution": "1 dynamic code execution primitive was found.",
   });
@@ -71,20 +71,16 @@ test("project findings keep the exact singular and plural messages", t => {
   fs.writeFileSync(path.join(root, "two.js"), source);
   assert.deepEqual(messages(root), {
     "secret-files-present": "2 secret-like files are present in the project tree; contents were not read.",
-    "large-project-files": "2 project files exceed 1 MiB; largest is a.png.",
+    "large-project-files": "2 files over 1 MiB in the project folder; largest is a.png (1.00 MiB).",
     "empty-catch": "2 empty catch blocks suppress errors without evidence.",
     "dynamic-code-execution": "2 dynamic code execution primitives were found.",
   });
 });
 
-test("project errors keep their wording around the runtime's diagnostic", t => {
+test("project syntax errors use the checker's own stable diagnostic", t => {
   const badJson = "{";
   const root = project(t, { "README.md": "", "package.json": badJson });
-  // JSON.parse supplies different diagnostics across supported Node releases.
-  assert.throws(() => JSON.parse(badJson), error => {
-    assert.deepEqual(messages(root), { "malformed-package-json": "package.json is not valid JSON: " + error.message });
-    return true;
-  });
+  assert.deepEqual(messages(root), { "malformed-package-json": "package.json is not valid JSON (line 1, column 2)." });
   assert.deepEqual(messages(path.join(root, "README.md")), {
     "project-unavailable": "Project root is unavailable: Target is not a directory",
   });
@@ -130,8 +126,8 @@ test("unreadable project files and directories retain their exact finding messag
     return readDir(dir, ...args);
   });
   assert.deepEqual(messages(root), {
-    "unreadable-directory": "Could not read closed: fixture listing denied",
-    "unreadable-file": "Could not read closed.txt.",
+    "unreadable-directory": "Could not read closed (UNKNOWN).",
+    "unreadable-file": "Could not read closed.txt (UNKNOWN).",
   });
 });
 

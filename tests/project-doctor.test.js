@@ -510,7 +510,7 @@ test("declared build and distribution assets stay visible without inflating larg
   }
   const finding = report.findings.find((item) => item.code === "large-project-files");
   assert.ok(finding);
-  assert.equal(finding.message, "1 project file exceeds 1 MiB; largest is hero.png.");
+  assert.equal(finding.message, "1 file over 1 MiB in the project folder; largest is hero.png (1.00 MiB).");
 });
 
 test("declared packaging-excluded human deliverables stay visible without hiding ordinary large files", () => {
@@ -542,7 +542,7 @@ test("declared packaging-excluded human deliverables stay visible without hiding
   assert.ok(notices.some((notice) => /output\/pdf\/guide-two\.pdf/.test(notice.message)));
   const finding = report.findings.find((item) => item.code === "large-project-files");
   assert.ok(finding);
-  assert.equal(finding.message, "1 project file exceeds 1 MiB; largest is hero.png.");
+  assert.equal(finding.message, "1 file over 1 MiB in the project folder; largest is hero.png (1.00 MiB).");
 });
 
 test("the same large PDF without an exact declaration remains actionable", () => {
@@ -593,7 +593,7 @@ test("packaged, traversing, globbed, stale, and unknown deliverable declarations
   assert.equal(report.notices.some((notice) => notice.classification === "declared-human-deliverable"), false);
   const finding = report.findings.find((item) => item.code === "large-project-files");
   assert.ok(finding);
-  assert.match(finding.message, /^4 project files exceed 1 MiB;/);
+  assert.match(finding.message, /^4 files over 1 MiB in the project folder;/);
 });
 
 test("large asset names without their required evidence remain actionable", () => {
@@ -612,7 +612,7 @@ test("large asset names without their required evidence remain actionable", () =
   assert.equal(report.notices.some((notice) => notice.code === "intentional-large-asset"), false);
   const finding = report.findings.find((item) => item.code === "large-project-files");
   assert.ok(finding);
-  assert.match(finding.message, /^4 project files exceed 1 MiB;/);
+  assert.match(finding.message, /^4 files over 1 MiB in the project folder;/);
 });
 
 test("unavailable projects fail honestly and exact findings resolve by digest", () => {

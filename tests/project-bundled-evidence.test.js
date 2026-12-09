@@ -26,6 +26,7 @@ function expectBundle(report, filename) {
   assert.deepEqual(bundleNotices(report), [{
     code: "bundled-files-not-judged", actionable: false,
     message: `Code rules skipped 1 bundled or minified file: src/${filename}.`,
+    paths: [`src/${filename}`],
   }]);
   assert.ok(report.notices.some(notice => notice.code === "code-coverage" && notice.message.startsWith("Code rules examined 0")));
 }

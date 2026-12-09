@@ -3,7 +3,8 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { pathNotice, withProjectText, withTerminalText, quoteProjectValue } = require("./project-report");
+const { pathNotice, withProjectText, withTerminalText, quoteProjectValue,
+  withNoticePaths, filesystemErrorCode } = require("./project-report");
 const { projectContext } = require("./project-context");
 const { createIgnoreRules } = require("./project-ignore");
 const { scanBudget } = require("./project-budget");
@@ -149,7 +150,7 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
   const notices = [];
   let context;
   const incompleteDirectories = new Set();
-  const unreadableExamples = [];
+  const unreadableEntries = [];
   const unreadableErrors = new Map();
   let unreadableCount = 0;
   const workerPaths = [];
@@ -209,10 +210,10 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
   }
 
   function recordUnreadableEntry(rel, error) {
-    const code = error?.code || "UNKNOWN";
+    const code = filesystemErrorCode(error);
     unreadableCount++;
     unreadableErrors.set(code, (unreadableErrors.get(code) || 0) + 1);
-    if (unreadableExamples.length < 10) unreadableExamples.push({ rel, code });
+    unreadableEntries.push({ rel, code });
   }
 
   function walk(dir) {
@@ -229,10 +230,9 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
       if (error?.code) {
         recordUnreadableEntry(rel, error);
       } else {
-        // Keep the detailed diagnostic when no filesystem error code is available.
-        notices.push(pathNotice(rel, withProjectText({ code: "unreadable-directory" }, format => ({
-          message: `Could not read ${format(rel)}: ${format(error.message)}`,
-        }))));
+        notices.push(pathNotice(rel, {
+          code: "unreadable-directory", message: name => `Could not read ${name} (${filesystemErrorCode(error)}).`,
+        }));
       }
       return;
     }
@@ -503,7 +503,9 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
       }
       if (codeSource) failedSources.add(rel);
       if (rel === "package.json") packageReadError = ["EACCES", "EPERM"].includes(error?.code) ? "access was denied" : "the file read failed";
-      notices.push(pathNotice(rel, { code: "unreadable-file", message: name => `Could not read ${name}.` }));
+      notices.push(pathNotice(rel, {
+        code: "unreadable-file", message: name => `Could not read ${name} (${filesystemErrorCode(error)}).`,
+      }));
     } finally {
       totalBytes += charged;
       if (fd !== undefined) fs.closeSync(fd);
@@ -515,16 +517,27 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
   });
   if (unreadableCount) {
     const errors = [...unreadableErrors].map(([code, count]) => `${code}: ${count}`).join(", ");
-    const rest = unreadableCount > unreadableExamples.length ? `, and ${unreadableCount - unreadableExamples.length} more` : "";
-    notices.push(withProjectText({ code: "unreadable-entry", count: unreadableCount, actionable: true }, format => ({
-      message: `Could not inspect ${unreadableCount} ${unreadableCount === 1 ? "entry" : "entries"} (${errors}): ${unreadableExamples.map(({ rel, code }) => `${format(rel)} (${code})`).join(", ")}${rest}.`,
-    })));
+    const examples = unreadableEntries.slice(0, 10);
+    const exampleTexts = format => examples.map(({ rel, code }) => `${format(rel)} (${code})`);
+    const rest = unreadableCount > examples.length ? `, and ${unreadableCount - examples.length} more` : "";
+    const heading = `Could not inspect ${unreadableCount} ${unreadableCount === 1 ? "entry" : "entries"} (${errors}):`;
+    const notice = withProjectText({ code: "unreadable-entry", count: unreadableCount, actionable: true }, format => ({
+      message: `${heading} ${exampleTexts(format).join(", ")}${rest}.`,
+    }));
+    notices.push(withNoticePaths(notice, unreadableEntries.map(({ rel }) => rel), heading, exampleTexts(quoteProjectValue)));
   }
   if (nestedPackages.length) {
     nestedPackages.sort();
-    notices.push(withProjectText({ code: "nested-packages-not-judged", actionable: false }, format => ({
-      message: `Nested packages were not judged: ${nestedPackages.map(format).join(", ")}.`,
-    })));
+    const count = nestedPackages.length;
+    const displayed = nestedPackages.slice(0, 10);
+    const rest = count > displayed.length ? `, and ${count - displayed.length} more` : "";
+    const heading = `${count} nested package${count === 1 ? " was" : "s were"} not judged:`;
+    const message = (label, format) => `${label} ${displayed.map(format).join(", ")}${rest}.`;
+    const notice = withTerminalText({
+      code: "nested-packages-not-judged", actionable: false,
+      message: message("Nested packages were not judged:", String),
+    }, { message: message(heading, quoteProjectValue) });
+    notices.push(withNoticePaths(notice, nestedPackages, heading));
   }
   for (const [folders, code, label] of [
     [excludedFolders, "folders-not-judged", "Code rules excluded"],
@@ -532,19 +545,27 @@ function collectProject(root, limits, rootEntries, started, profile, budget = sc
   ]) {
     if (!folders.size) continue;
     const paths = [...folders].sort();
-    const displayed = code === "git-ignored-folders" ? paths.slice(0, 20) : paths;
-    const rest = displayed.length === paths.length ? "" : `, and ${paths.length - displayed.length} more`;
-    notices.push(withProjectText({
-      code, actionable: false,
-    }, format => ({
-      message: `${label} ${folders.size} folder${folders.size === 1 ? "" : "s"}: ${displayed.map(format).join(", ")}${rest}.`,
-    })));
+    const heading = `${label} ${folders.size} folder${folders.size === 1 ? "" : "s"}:`;
+    const message = (limit, format) => {
+      const displayed = paths.slice(0, limit);
+      const rest = displayed.length === paths.length ? "" : `, and ${paths.length - displayed.length} more`;
+      return `${heading} ${displayed.map(format).join(", ")}${rest}.`;
+    };
+    const notice = withTerminalText({
+      code, actionable: false, message: message(code === "git-ignored-folders" ? 20 : 10, String),
+    }, { message: message(10, quoteProjectValue) });
+    notices.push(withNoticePaths(notice, paths, heading));
   }
   const unappliedLines = ignoreRules.unappliedLines;
   if (unappliedLines.length) {
-    const message = format => `Broad Git ignore lines not applied to folders: ${unappliedLines.map(({ file, line, pattern }) => `${format(file)}:${line} ${format(pattern)}`).join(", ")}.`;
-    notices.push(withTerminalText({ code: "ignore-lines-not-applied", actionable: false, message: message(JSON.stringify) },
-      { message: message(quoteProjectValue) }));
+    const detail = (format, { file, line, pattern }) => `${format(file)}:${line} ${format(pattern)}`;
+    const examples = unappliedLines.slice(0, 10).map(line => detail(quoteProjectValue, line));
+    const heading = `Broad Git ignore lines not applied to folders (${unappliedLines.length}):`;
+    const notice = withTerminalText({
+      code: "ignore-lines-not-applied", actionable: false,
+      message: `Broad Git ignore lines not applied to folders: ${unappliedLines.map(line => detail(JSON.stringify, line)).join(", ")}.`,
+    }, { message: `${heading} ${examples.join(", ")}.` });
+    notices.push(withNoticePaths(notice, [...new Set(unappliedLines.map(({ file }) => file))], heading, examples));
   }
   for (const { file, skipped } of ignoreRules.overLimitFiles) {
     const count = skipped.toLocaleString("en-US");

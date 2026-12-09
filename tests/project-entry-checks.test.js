@@ -169,7 +169,9 @@ test("entry declarations outside the root are reported as unchecked", t => {
   const unchecked = report.notices.filter(item => item.code === "file-not-checked");
   assert.equal(unchecked.length, 1);
   assert.equal(unchecked[0].count, 2);
-  for (const entry of ["../external-main.js", absolute]) assert.ok(unchecked[0].message.includes(entry));
+  assert.ok(unchecked[0].message.includes("../external-main.js"));
+  assert.ok(unchecked[0].message.includes("package.json bin entry points to an absolute path that was not checked."));
+  assert.ok(!unchecked[0].message.includes(absolute));
 });
 
 test("links to external files and output directories cannot confirm missing main or bin",

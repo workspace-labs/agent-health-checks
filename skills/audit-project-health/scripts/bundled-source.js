@@ -1,7 +1,7 @@
 "use strict";
 
 const path = require("node:path");
-const { withProjectText } = require("./project-report");
+const { withProjectText, withNoticePaths, hiddenInTerminal } = require("./project-report");
 const { maskJsxForCodeRules } = require("./import-context");
 const { bundleSourceEvidence } = require("./source-evidence");
 
@@ -46,9 +46,11 @@ function bundledSourceNotices(sortedFilePaths) {
     const announcement = index === 0
       ? `Code rules skipped ${sortedFilePaths.length} bundled or minified file${sortedFilePaths.length === 1 ? "" : "s"}`
       : "More bundled or minified files skipped";
-    notices.push(withProjectText({ code: "bundled-files-not-judged", actionable: false }, format => ({
+    const notice = withProjectText({ code: "bundled-files-not-judged", actionable: false }, format => ({
       message: `${announcement}: ${paths.map(format).join(", ")}.`,
-    })));
+    }));
+    const listed = withNoticePaths(notice, index === 0 ? sortedFilePaths : paths, `${announcement}:`);
+    notices.push(index === 0 ? listed : hiddenInTerminal(listed));
   }
   return notices;
 }

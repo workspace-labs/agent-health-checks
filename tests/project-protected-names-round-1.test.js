@@ -52,6 +52,7 @@ function checkProtected(root, status, names, ignored = []) {
     [[names[0], status === "Watch" ? "medium" : "high", "likely"]] : []);
   assert.deepEqual(notices, ignored.length ? [{
     code: "secret-file-ignored", actionable: false,
+    paths: ignored,
     message: `${ignored.length} protected ${ignored.length === 1 ? "file" : "files"} ignored by Git and not tracked; contents were not read: ${ignored.join(", ")}.`,
   }] : []);
   assert.doesNotMatch(JSON.stringify(report), /PROTECTED_FIXTURE_VALUE|XXXXXXXX/);

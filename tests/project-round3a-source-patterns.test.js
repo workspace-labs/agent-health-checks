@@ -54,7 +54,7 @@ for (const statement of ["debugger;", "debugger // on a new line", "debugger /* 
     assert.equal(exit, 0);
     assert.equal(report.status, "Watch");
     assert.deepEqual(report.findings.map(({ code, message }) => [code, message]), [
-      ["debug-residue", "1 debugger or console.log statements remain in source files."],
+      ["debug-residue", "1 debugger or console.log statement remains in source files."],
     ]);
   });
 }

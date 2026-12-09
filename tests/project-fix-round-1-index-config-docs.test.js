@@ -34,6 +34,7 @@ test("F3 a real .git folder with no index leaves an ignored .env untracked", t =
   assert.deepEqual(report.notices.filter(notice => notice.code === "secret-file-ignored"), [{
     code: "secret-file-ignored", actionable: false,
     message: "1 protected file ignored by Git and not tracked; contents were not read: .env.",
+    paths: [".env"],
   }]);
   assert.doesNotMatch(JSON.stringify(report), /SYNTHETIC_VALUE/);
 });

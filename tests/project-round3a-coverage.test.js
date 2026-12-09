@@ -85,7 +85,8 @@ test("A1 separates counted findings and keeps text and protected-file controls",
   assert.equal(findings(report, "dynamic-code-execution").length, 0);
   assert.equal(findings(report, "secret-files-present")[0].severity, "high");
   assert.equal(findings(report, "electron-sandbox-disabled")[0].severity, "high");
-  assert.equal(findings(report, "large-project-files")[0].severity, "medium");
+  const largeFile = findings(report, "large-project-files")[0];
+  assert.deepEqual([largeFile.severity, largeFile.confidence], ["low", "recommendation"]);
 });
 
 test("A4 PKG-3 scopes Electron checks to the nested package", t => {

@@ -39,7 +39,8 @@ function checkSchema(report) {
   checkKeys(report.summary, ["findings", "confirmed", "likely", "recommendation", "high"]);
   checkKeys(report.limits, ["maxFiles", "maxFileBytes", "maxTotalBytes", "maxDurationMs"]);
   for (const finding of report.findings) {
-    checkKeys(finding, findingKeys);
+    const optionalEvidence = ["locations", "moreLocations"].filter(key => Object.hasOwn(finding, key));
+    checkKeys(finding, [...findingKeys, ...optionalEvidence]);
     assert.match(finding.id, /^[a-f0-9]{24}$/);
   }
 }
