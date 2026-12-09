@@ -26,6 +26,18 @@ The regression covers parameter and declaration forms, type-only references, qua
 | 24.22.1 | 1,291 | 1,291 | 0 | 0 |
 | 26.13.1 | 1,291 | 1,291 | 0 | 0 |
 
+### GitHub Actions for 0.16.0
+
+All nine jobs passed on commit `4774b9a`. Each cell shows **passed / skipped** out of 1,291 tests. [GitHub Actions run 48338931733](https://github.com/workspace-labs/agent-health-checks/actions/runs/48338931733)
+
+| System | Node 20 | Node 22 | Node 24 |
+|---|---:|---:|---:|
+| macOS | 1,291 / 0 | 1,291 / 0 | 1,291 / 0 |
+| Ubuntu Linux | 1,289 / 2 | 1,289 / 2 | 1,289 / 2 |
+| Windows | 1,267 / 24 | 1,267 / 24 | 1,267 / 24 |
+
+Ubuntu and Windows skipped the same tests as for 0.15.0. The macOS Node 24 job of the first attempt was cancelled while waiting for a runner, before any step ran; its re-run passed. All three Windows jobs passed the README PowerShell installation check.
+
 ## Project Checker Round 3a · 0.16.0 · 2026-12-09
 
 Part A adds coverage for test code, uninspectable entries, binary-looking source, nested Electron packages, unsupported languages and unusable test scripts. Part B covers executable debug and dynamic code, command-only output, PWA artifacts, ancestor lockfiles, guarded relative loads and webpack look-alikes. The JSX and TSX apostrophe fixtures already found the intended calls at the right lines on `66f8919`.
