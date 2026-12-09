@@ -11,6 +11,25 @@ node --test
 
 Run from the repository root. The suite uses Node’s built-in test runner and creates its fixtures in the system temporary directory. See the dated runs below for the exact versions tested.
 
+## Project Checker Round 3b · 0.17.0 · 2026-12-09
+
+`node --test --test-reporter=tap` on Apple silicon macOS 27.2.1:
+
+| Node | Tests | Passed | Failed | Skipped |
+|---|---:|---:|---:|---:|
+| 20.20.2 | 1,382 | 1,382 | 0 | 0 |
+| 22.23.1 | 1,382 | 1,382 | 0 | 0 |
+| 24.22.1 | 1,382 | 1,382 | 0 | 0 |
+| 26.13.1 | 1,382 | 1,382 | 0 | 0 |
+
+The unchanged `b30482c` baseline passed 1,291 tests on each runtime. Copying the new report and Part T tests into the baseline produced 64 passes and 25 expected failures, including one rank subtest and its enclosing table. The documentation and README version checks reproduced three additional baseline failures.
+
+The new tests cover all 31 finding codes and 59 documented report codes, all configured skip, test path, lockfile, protected-folder and language lists, report ordering with shuffled directory listings, and execution of the published README instructions in temporary homes. Fourteen isolated changes that removed defensive steps each failed their intended regression test. Those steps cover terminal and CLI escaping, broad-root refusal, real-path and no-follow controls in the source and ZIP-signature readers, opened-file identity checks, and the protected-name large-file exclusions.
+
+The invalid manifest fixture returned the same diagnostic and finding ID on all four Node versions. The isolated Skills Checker scans found two Universal skills with zero findings both times. The closest pair went from 56.3% to 50.0%. Description usage went from 702 to 660 characters for each agent.
+
+The candidate workflow adds Node 26 and uses the v7 major tags for checkout and setup-node. The Windows PowerShell install step remains byte-identical. Hosted macOS, Ubuntu and Windows results are pending a published candidate run.
+
 ## Project Checker Round 3a · Fix Round 1 · 0.16.0 · 2026-12-09
 
 The new [L1 regression](tests/project-round3a-local-function.test.js) failed on `15c8489`. The review fixture `function g(Function) { return Function(1) }` returned Needs attention, exit 2, with one high `dynamic-code-execution` finding. It returns Healthy, exit 0, after the fix.
