@@ -69,7 +69,7 @@ function policy(source, file, shipped) {
       if (/require\s*\.\s*main\s*===\s*$/.test(source.slice(0, offset)) && /^module\s*\)/.test(rest)) continue;
     }
     if (word === "fs" && approvedFileAccess(rest)) continue;
-    if (word === "process" && /^process\s*\.\s*(?:cwd\s*\(|cpuUsage\s*\(|argv\b|exit\s*\(|exitCode\b|(?:stdout|stderr)\s*\.\s*write\s*\()/.test(rest)) continue;
+    if (word === "process" && /^process\s*\.\s*(?:cwd\s*\(|cpuUsage\s*\(|argv\b|exit\s*\(|exitCode\b|(?:stdout|stderr)\s*\.\s*write\s*\(|stdout\s*\.\s*(?:on|once)\s*\(\s*(?:"error"|\x27error\x27)\s*,)/.test(rest)) continue;
     issues.push("line " + (source.slice(0, offset).split("\n").length) + ": " + rest.split("\n")[0].trim());
   }
   return issues;

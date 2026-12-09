@@ -19,6 +19,63 @@ function skipTrivia(source, index) {
   return index;
 }
 
+function nextOffset(offsets, start, fallback) {
+  let first = 0;
+  let last = offsets.length;
+  while (first < last) {
+    const middle = Math.floor((first + last) / 2);
+    if (offsets[middle] < start) first = middle + 1;
+    else last = middle;
+  }
+  return offsets[first] ?? fallback;
+}
+
+function createImportTrivia(source, timeExpired) {
+  // A candidate can start within an ambiguous comment. Index possible comment
+  // endings once so candidates on the same line never rescan the comment body.
+  let commentEnds;
+  const whitespace = /\s+/y;
+  const resolved = new Map();
+
+  function indexCommentEnds() {
+    const line = [];
+    const block = [];
+    let count = 0;
+    for (const match of source.matchAll(/\*\/|[\r\n\u2028\u2029]/g)) {
+      if (++count % 1000 === 0 && timeExpired()) return { line: [], block: [] };
+      if (match[0] === "*/") block.push(match.index + 2);
+      else line.push(match.index);
+    }
+    return { line, block };
+  }
+
+  // The guards use the same (source, offset) interface as the lexer.
+  return function skipImportTrivia(_source, index) {
+    let visited;
+    while (index < source.length) {
+      const cached = resolved.get(index);
+      if (cached !== undefined) { index = cached; break; }
+      let end;
+      if (source.startsWith("/*", index)) {
+        commentEnds ??= indexCommentEnds();
+        end = nextOffset(commentEnds.block, index + 4, source.length);
+      } else if (source.startsWith("//", index)) {
+        commentEnds ??= indexCommentEnds();
+        end = nextOffset(commentEnds.line, index + 2, source.length);
+      } else if (/\s/.test(source[index])) {
+        whitespace.lastIndex = index;
+        whitespace.exec(source);
+        end = whitespace.lastIndex;
+      } else break;
+      (visited ??= []).push(index);
+      if (visited.length % 1000 === 0 && timeExpired()) return source.length;
+      index = end;
+    }
+    if (visited) for (const start of visited) resolved.set(start, index);
+    return index;
+  };
+}
+
 // Track executable import words and recognize JSX boundaries for source rules.
 // This dependency-free reader supplies lexical evidence.
 function executableImportWordStarts(text, filename = "", { onGuardToken, markup, timeExpired } = {}) {
@@ -70,7 +127,11 @@ function executableImportWordStarts(text, filename = "", { onGuardToken, markup,
     const words = /\b(?:import|from|require)\b/g;
     words.lastIndex = recover;
     let word;
-    while ((word = words.exec(source))) starts.add(word.index);
+    let count = 0;
+    while ((word = words.exec(source))) {
+      if (++count % 1000 === 0 && timeExpired?.()) return null;
+      starts.add(word.index);
+    }
     return starts;
   }
 
@@ -323,12 +384,17 @@ function executableImportWordStarts(text, filename = "", { onGuardToken, markup,
 const escapePattern = /\\(?:\r\n|[\r\n\u2028\u2029]|x([\da-fA-F]{2})|u([\da-fA-F]{4})|u\{([\da-fA-F]+)\}|([0-3][0-7]{0,2}|[4-7][0-7]?)|([^xu]))/y;
 const simpleEscapes = new Map(Object.entries({ b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" }));
 
-function readLiteral(source, opening, call) {
+function readLiteral(source, opening, call, timeExpired) {
   const quote = source[opening];
   if (quote !== '"' && quote !== "'" && !(call && quote === "`")) return null;
   let segment = opening + 1;
   let spec = "";
+  let nextTimeCheck = segment + 8192;
   for (let i = segment; i < source.length; i++) {
+    if (timeExpired && i >= nextTimeCheck) {
+      if (timeExpired()) return null;
+      nextTimeCheck = i + 8192;
+    }
     if (source[i] === quote) {
       spec += source.slice(segment, i);
       return { spec, end: i + 1 };
@@ -365,11 +431,17 @@ function readLiteral(source, opening, call) {
 
 // The prefix stops before the literal so a template expression can still contain
 // a separate executable import. The step 2 reader decides which words are code.
-function* relativeImportLiterals(source, filename) {
+function* relativeImportLiterals(source, filename, timeExpired) {
   const prefix = /\b(?:from\s*(?=["'])|require\s*(?:\.\s*resolve\s*)?\(|import\s*(?:\(|(?=["'])))/g;
+  let stopped = false;
+  const expired = () => stopped ||= Boolean(timeExpired?.());
+  const skipImportTrivia = createImportTrivia(source, expired);
+  const readImportLiteral = (text, opening, call) => readLiteral(text, opening, call, timeExpired && expired);
+  let candidate = 0;
   let starts;
   let guards;
   for (const match of source.matchAll(prefix)) {
+    if (stopped || (candidate++ % 1000 === 0 && expired())) return;
     if (!starts) {
       const words = [];
       const braces = [];
@@ -386,22 +458,27 @@ function* relativeImportLiterals(source, filename) {
         if (existsGuard && word === "}" && braces.length) blockEnds.set(braces.pop(), index);
         if (existsGuard && TERNARY_HEAD_AFTER.has(word)) ternaryHeads.add(index + word.length);
       } : undefined;
-      starts = executableImportWordStarts(source, filename, { onGuardToken: guardToken });
-      if (words.length || ternaryHeads.size) guards = createImportGuards(source, words, blockEnds, ternaryHeads, skipTrivia, readLiteral);
+      starts = executableImportWordStarts(source, filename, { onGuardToken: guardToken, timeExpired: timeExpired && expired });
+      if (!starts || stopped) return;
+      if (words.length || ternaryHeads.size) {
+        guards = createImportGuards(source, words, blockEnds, ternaryHeads, skipImportTrivia, readImportLiteral, timeExpired && expired);
+        if (stopped) return;
+      }
     }
     if (!starts.has(match.index)) continue;
     const call = match[0].endsWith("(");
-    const opening = skipTrivia(source, match.index + match[0].length);
+    const opening = skipImportTrivia(source, match.index + match[0].length);
     if (![".", "\\"].includes(source[opening + 1])) continue;
-    const literal = readLiteral(source, opening, call);
+    const literal = readImportLiteral(source, opening, call);
     if (!literal || !/^(?:\.{1,2}$|\.{1,2}\/)/.test(literal.spec)) continue;
     // Only a complete literal argument names a path. A comma can introduce
     // import attributes or require.resolve options after that argument.
-    const callEnd = call ? skipTrivia(source, literal.end) : -1;
+    const callEnd = call ? skipImportTrivia(source, literal.end) : -1;
     if (call && ![",", ")"].includes(source[callEnd])) continue;
     const load = { index: match.index, spec: literal.spec, spelling: source.slice(opening + 1, literal.end - 1) };
     if (call && guards?.isOptional(match.index, literal.spec, callEnd)) load.optional = true;
     if (guards?.reanchored && match[0].startsWith("require")) load.reanchored = true;
+    if (stopped) return;
     yield load;
   }
 }

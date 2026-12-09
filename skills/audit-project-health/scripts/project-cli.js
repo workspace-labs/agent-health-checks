@@ -45,6 +45,22 @@ function parseArgs(argv) {
   return options;
 }
 
+function writeOutput(output, exitCode) {
+  function writeError(error) {
+    if (error.code === "EPIPE") return;
+    exitCode = 1;
+    process.exitCode = exitCode;
+    process.stderr.write(terminalText(`Could not write Project Checker output: ${error.message}`) + "\n");
+  }
+  process.stdout.once("error", writeError);
+  try {
+    process.stdout.write(output + "\n");
+  } catch (error) {
+    writeError(error);
+  }
+  return exitCode;
+}
+
 function run(argv, auditProject, version) {
   let options;
   try {
@@ -55,14 +71,11 @@ function run(argv, auditProject, version) {
     return 1;
   }
   if (options.version || options.help) {
-    process.stdout.write((options.version ? version : USAGE) + "\n");
-    return 0;
+    return writeOutput(options.version ? version : USAGE, 0);
   }
   const report = auditProject(options);
-  process.stdout.write((options.json ? JSON.stringify(report, null, 2) : humanReport(report)) + "\n");
-  if (report.statusKey === "unavailable") return 1;
-  if (report.statusKey === "attention") return 2;
-  return 0;
+  const exitCode = report.statusKey === "unavailable" ? 1 : report.statusKey === "attention" ? 2 : 0;
+  return writeOutput(options.json ? JSON.stringify(report, null, 2) : humanReport(report), exitCode);
 }
 
 module.exports = { run };

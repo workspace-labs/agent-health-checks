@@ -6,7 +6,9 @@
 - File slots and text bytes go to the root `package.json` first, then runtime source at the project root, under the root `src/` and elsewhere, with path order within each group. Other package and manifest files follow, then everything else. Directory listing uses at most half the processing budget.
 - The time limit uses the checker's own CPU time. The wall-clock ceiling is checked between disk calls. A single disk call that hangs cannot be cut short. Bounded scans can give different results across runs and always identify themselves as incomplete. The collection order can change fingerprints and finding IDs for bounded scans.
 - Binary sniffing keeps the 8,000-byte window for extensionless files and the 8,192-byte window for files with an extension. Binary bytes no longer consume the text budget. Added media and compiled-file extensions and other detected binaries now contribute size markers, which can change fingerprints and finding IDs.
-- The source-policy tests admit the checker's CPU clock via `process.cpuUsage()`.
+- Build patterns use bounded matching. Unsupported patterns cannot establish what gets packaged. Import scanning checks the deadline inside each source and retains literal imports after comments.
+- Both checkers ship a local CommonJS marker for use under an ES-module parent. The Project Checker keeps its verdict exit code if a stdout reader closes early.
+- The source-policy tests admit `process.cpuUsage()` for the CPU clock and an error listener on stdout for closed pipes.
 
 ## [0.14.0] - 2026-12-09
 

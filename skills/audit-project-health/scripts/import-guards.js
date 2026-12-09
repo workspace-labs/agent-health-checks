@@ -15,11 +15,16 @@ function guardPrefix(source, start) {
 
 // Inspect only delimiters, quoted data and trivia near a candidate guard. An
 // unfamiliar expression does not supply evidence of an optional load.
-function conditionAt(source, opening, skipTrivia, readLiteral) {
+function conditionAt(source, opening, skipTrivia, readLiteral, timeExpired) {
   const terms = [];
   let term = skipTrivia(source, opening + 1);
   let depth = 1;
+  let nextTimeCheck = term + 8192;
   for (let index = term; index < source.length; index = skipTrivia(source, index + 1)) {
+    if (timeExpired && index >= nextTimeCheck) {
+      if (timeExpired()) return null;
+      nextTimeCheck = index + 8192;
+    }
     const char = source[index];
     if (char === "'" || char === '"' || char === "`") {
       const literal = readLiteral(source, index, true);
@@ -77,7 +82,7 @@ function loadEnd(source, callEnd, wraps, skipTrivia) {
   return end;
 }
 
-function createImportGuards(source, words, blockEnds, ternaryHeads, skipTrivia, readLiteral) {
+function createImportGuards(source, words, blockEnds, ternaryHeads, skipTrivia, readLiteral, timeExpired) {
   const tryStarts = new Map();
   const ifStarts = new Map();
   const trueArms = new Map();
@@ -97,10 +102,13 @@ function createImportGuards(source, words, blockEnds, ternaryHeads, skipTrivia, 
   }
 
   function registerIfGuard(opening) {
-    const condition = conditionAt(source, opening, skipTrivia, readLiteral);
-    if (!condition) return;
+    const condition = conditionAt(source, opening, skipTrivia, readLiteral, timeExpired);
+    // An unfamiliar condition is local; a deadline inside it stops the file.
+    if (!condition) return !timeExpired?.();
     const checked = new Map();
+    let terms = 0;
     for (const term of condition.terms) {
+      if (++terms % 1000 === 0 && timeExpired?.()) return false;
       const check = checkedPath(source, term.start, skipTrivia, readLiteral);
       if (check && check.end === term.end) checked.set(check.spec, nextLineEnd(term.start));
     }
@@ -124,7 +132,9 @@ function createImportGuards(source, words, blockEnds, ternaryHeads, skipTrivia, 
     }
   }
 
+  let candidates = 0;
   for (const { word, index } of words) {
+    if (++candidates % 1000 === 0 && timeExpired?.()) return null;
     const next = skipTrivia(source, index + word.length);
     if (word === "require") {
       if (source[next] !== "=") continue;
@@ -138,12 +148,13 @@ function createImportGuards(source, words, blockEnds, ternaryHeads, skipTrivia, 
       const prefix = guardPrefix(source, skipTrivia(source, next + 1));
       tryStarts.set(prefix.start, prefix.wraps);
     }
-    if (hasExistenceCheck && word === "if" && source[next] === "(") registerIfGuard(next);
+    if (hasExistenceCheck && word === "if" && source[next] === "(" && registerIfGuard(next) === false) return null;
   }
 
   // Start at a lexical expression boundary so `!existsSync(...)` and
   // `ready || existsSync(...)` cannot masquerade as a direct condition.
   for (const head of ternaryHeads) {
+    if (++candidates % 1000 === 0 && timeExpired?.()) return null;
     const check = checkedPath(source, skipTrivia(source, head), skipTrivia, readLiteral);
     if (!check || source[check.end] !== "?" || [".", "?"].includes(source[check.end + 1])) continue;
     const positive = guardPrefix(source, skipTrivia(source, check.end + 1));

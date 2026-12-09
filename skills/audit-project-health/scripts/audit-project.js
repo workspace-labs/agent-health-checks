@@ -46,7 +46,7 @@ function exactPackagedFiles(pkg) {
   const values = pkg && pkg.build && Array.isArray(pkg.build.files) ? pkg.build.files : [];
   const exact = new Set();
   for (const value of values) {
-    if (typeof value !== "string" || /[*?[\]{}!]/.test(value)) continue;
+    if (typeof value !== "string" || value.length > 256 || /[*?[\]{}!]/.test(value)) continue;
     const normalized = normalizeDeclaredPath(value);
     if (normalized) exact.add(normalized);
   }
@@ -54,42 +54,55 @@ function exactPackagedFiles(pkg) {
 }
 
 function buildFilePatternMatches(pattern, rel) {
-  if (typeof pattern !== "string") return null;
+  if (typeof pattern !== "string" || pattern.length > 256) return null;
   const raw = pattern.trim().replace(/\\/g, "/").replace(/^\.\//, "");
   if (!raw || raw.startsWith("!") || /[\[\]{}()]/.test(raw)) return null;
+  if ((raw.match(/\*\*|[*?]/g) || []).length > 16) return null;
   const normalized = path.posix.normalize(raw);
   if (normalized === ".." || normalized.startsWith("../") || path.posix.isAbsolute(normalized)) return null;
+  if (!/[*?]/.test(normalized)) return normalized === rel;
 
-  let source = "^";
-  for (let i = 0; i < normalized.length; i++) {
-    const char = normalized[i];
-    if (char === "*" && normalized[i + 1] === "*") {
-      if (normalized[i + 2] === "/") {
-        source += "(?:.*/)?";
-        i += 2;
-      } else {
-        source += ".*";
-        i += 1;
+  // Track every reachable path position once per token. A wildcard may extend
+  // its current match, but never restarts a search over the previous tokens.
+  let previous = new Uint8Array(rel.length + 1);
+  previous[0] = 1;
+  for (const token of normalized.matchAll(/\*\*\/|\*\*|[\s\S]/g)) {
+    const [part] = token;
+    const next = new Uint8Array(rel.length + 1);
+    if (part === "**/") {
+      next.set(previous); // A globstar followed by a slash may match nothing.
+      let reachable = previous[0];
+      for (let i = 0; i < rel.length; i++) {
+        const char = rel[i];
+        if (char === "/" && reachable) next[i + 1] = 1;
+        reachable = previous[i + 1] || (reachable && !/[\r\n\u2028\u2029]/.test(char));
       }
-      continue;
+    } else if (part === "*" || part === "**") {
+      next[0] = previous[0];
+      for (let i = 0; i < rel.length; i++) {
+        const allowed = part === "*" ? rel[i] !== "/" : !/[\r\n\u2028\u2029]/.test(rel[i]);
+        next[i + 1] = previous[i + 1] || (next[i] && allowed);
+      }
+    } else {
+      for (let i = 0; i < rel.length; i++) {
+        if (previous[i] && (part === "?" ? rel[i] !== "/" : part === rel[i])) next[i + 1] = 1;
+      }
     }
-    if (char === "*") { source += "[^/]*"; continue; }
-    if (char === "?") { source += "[^/]"; continue; }
-    source += char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (!next.includes(1)) return false;
+    previous = next;
   }
-  try { return new RegExp(source + "$").test(rel); }
-  catch { return null; }
+  return previous[rel.length] === 1;
 }
 
-function excludedByExplicitBuildFiles(rel, pkg) {
+function excludedByExplicitBuildFiles(rel, pkg, timeExpired) {
   const values = pkg && pkg.build && Array.isArray(pkg.build.files) ? pkg.build.files : [];
   let hasPositivePattern = false;
   for (const value of values) {
-    if (typeof value !== "string") return false;
+    if (timeExpired() || typeof value !== "string") return false;
     const trimmed = value.trim();
     if (!trimmed || trimmed.startsWith("!")) continue;
     hasPositivePattern = true;
-    const matches = buildFilePatternMatches(trimmed, rel);
+    const matches = buildFilePatternMatches(value, rel);
     if (matches === null || matches) return false;
   }
   return hasPositivePattern;
@@ -118,12 +131,12 @@ function configuredBuildIcon(pkg, fileSet) {
   return candidates.find((candidate) => fileSet.has(candidate)) || "";
 }
 
-function classifyIntentionalLargeAsset(file, pkg, fileSet) {
+function classifyIntentionalLargeAsset(file, pkg, fileSet, timeExpired) {
   const rel = file.rel;
   // Collected entries are lstat-proven regular files inside the canonical project
   // root. The exact declaration and explicit package exclusion provide the two
   // additional pieces of evidence required for a non-runtime deliverable.
-  if (declaredHumanDeliverables(pkg).has(rel) && excludedByExplicitBuildFiles(rel, pkg)) {
+  if (declaredHumanDeliverables(pkg).has(rel) && excludedByExplicitBuildFiles(rel, pkg, timeExpired)) {
     return {
       classification: "declared-human-deliverable",
       reason: "declared as a human-facing deliverable and excluded by the explicit package build files",
@@ -504,8 +517,13 @@ function auditProject(options = {}) {
   let brokenImports = 0;
   importFiles: for (const file of importCheckOrder(runtimeSourceFiles, pkg)) {
     if (timeExpired()) break;
+    const literals = [...relativeImportLiterals(file.text, file.rel, timeExpired)];
+    if (timeExpired()) {
+      missingAfterCheck(null, `Relative imports in ${file.rel}`, collected);
+      break;
+    }
     const reportedThrough = new Map();
-    for (const { index, spec, spelling, optional, reanchored } of relativeImportLiterals(file.text, file.rel)) {
+    for (const { index, spec, spelling, optional, reanchored } of literals) {
       if (timeExpired()) break importFiles;
       const base = importDiskPath(file, spec);
       if (index < (reportedThrough.get(base) ?? 0)) continue;
@@ -602,7 +620,8 @@ function auditProject(options = {}) {
     // Not runtime weight, for the same reason the tree is not runtime source. Disclosed as
     // one grouped non-actionable notice rather than a performance finding about the product.
     if (isNonProductionSource(file.rel, options.profile)) { nonProductionLarge.push(file); continue; }
-    const classification = classifyIntentionalLargeAsset(file, pkg, fileSet);
+    const classification = classifyIntentionalLargeAsset(file, pkg, fileSet, timeExpired);
+    if (timeExpired()) break;
     if (classification) intentionalLarge.push({ file, ...classification });
     else oversized.push(file);
   }
@@ -646,6 +665,10 @@ function auditProject(options = {}) {
     if (source === null) break;
     const evidence = executableEvidence(source, isElectron, timeExpired, file.rel);
     if (!evidence || timeExpired()) break;
+    // Only prove that a tool is unpackaged while its declared file rules can be checked.
+    const toolOutput = Boolean(electronDependency && file.rel.startsWith("scripts/") &&
+      normalizeDeclaredPath(pkg.main) !== file.rel && excludedByExplicitBuildFiles(file.rel, pkg, timeExpired));
+    if (timeExpired()) break;
     for (const [key, index] of evidence.settings) {
       const [, code, message, impact, recommendation] = electronRules.get(key);
       add({ code, category: "security", severity: "high", confidence: "likely", message, file: file.rel,
@@ -653,9 +676,6 @@ function auditProject(options = {}) {
     }
     const todo = source.match(/\b(?:TODO|FIXME)\b/g);
     if (todo && todo.length) { todoCount += todo.length; if (!todoEvidence) todoEvidence = { file: file.rel, line: lineAt(file.text, source.search(/\b(?:TODO|FIXME)\b/)) }; }
-    // Count output from explicitly unpackaged Electron tools for its existing notice.
-    const toolOutput = Boolean(electronDependency && file.rel.startsWith("scripts/") &&
-      normalizeDeclaredPath(pkg.main) !== file.rel && excludedByExplicitBuildFiles(file.rel, pkg));
     if (toolOutput) toolingLogs += (source.match(/\bconsole\.log\b/g) || []).length;
     const debug = evidence.debug;
     let firstDebug = debug[0];
