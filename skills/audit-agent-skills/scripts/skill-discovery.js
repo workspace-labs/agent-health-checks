@@ -5,7 +5,7 @@ const path = require("path");
 const os = require("os");
 const { comparePath, displayPath, inside, sourceLocation } = require("./skill-paths");
 const { finding } = require("./skill-findings");
-const { refusedSymlinkDigest } = require("./skill-files");
+const { DESKTOP_METADATA, refusedSymlinkDigest } = require("./skill-files");
 
 function inspectRoot(root) {
   const report = { ...root, path: displayPath(root.path), exists: false, skills: 0, state: "unreadable" };
@@ -65,7 +65,7 @@ function discoverInstalls(context, add, links) {
       if (entry.name.startsWith(".") && (entry.isDirectory() || entry.isSymbolicLink())) {
         if (isFolder(entry, path.join(realDir, entry.name))) recordHidden(path.join(dir, entry.name));
       } else if (!entry.isDirectory()) {
-        result.populated = true;
+        if (!entry.isFile() || !DESKTOP_METADATA.has(entry.name)) result.populated = true;
       } else if (depth < 3 && discoveryDirectory(entry.name)) {
         search(path.join(dir, entry.name), path.join(realDir, entry.name), depth + 1, result);
       }

@@ -5,6 +5,8 @@ const path = require("path");
 const os = require("os");
 const { comparePath, inside } = require("./skill-paths");
 const { escapedMarkdown, inlineCodeLookup } = require("./skill-markdown-code");
+const { linkOpenings, destinationAt, inlineDestination } = require("./skill-markdown-links");
+const { markdownWithoutComments, yamlWithoutComments } = require("./skill-reference-comments");
 const { readYaml } = require("./skill-yaml");
 
 // Markdown destinations use the containing document. Instruction paths beginning with a
@@ -100,7 +102,7 @@ function thematicBreakSuffix(line) {
 
 // Track list content columns and the tail of the current paragraph solely for
 // unmarked word pairs. The existing tokenizer still owns links and code examples.
-function markdownProseRows(lines, frontmatterEnd, fenced) {
+function markdownProseRows(lines, frontmatterEnd, fenced, listParagraphs) {
   const items = [];
   const quotePrefix = /^(?: {0,3}>[ \t]?)+/;
   const listMarker = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
@@ -185,6 +187,7 @@ function markdownProseRows(lines, frontmatterEnd, fenced) {
       fenced[i] = true;
       listFence = { column: items.at(-1)?.column ?? 0, marker: fence };
     }
+    if (items.length && (relative < 4 || prior)) listParagraphs.add(i);
     if (!fenced[i] && relative < 4 && content.startsWith("<!--")) {
       htmlComment = !content.includes("-->");
       prior = "";
@@ -303,17 +306,27 @@ function referencesIn(file, bundleFolders, knownMarkdown = null) {
   const variable = "${CLAUDE_SKILL_DIR}/";
   let fence = "";
   let shell = false;
-  const lines = file.text.split(/\r?\n/);
-  const inCode = inlineCodeLookup(lines);
+  const sourceLines = file.text.split(/\r?\n/);
   const guide = file.rel === "SKILL.md";
-  const frontmatterEnd = guide && /^\uFEFF?---$/.test(lines[0])
-    ? lines.findIndex((line, i) => i > 0 && /^---[ \t]*$/.test(line)) : -1;
-  const frontmatterLines = frontmatterEnd > 0 ? lines.slice(1, frontmatterEnd) : [];
+  const frontmatterEnd = guide && /^\uFEFF?---$/.test(sourceLines[0])
+    ? sourceLines.findIndex((line, i) => i > 0 && /^---[ \t]*$/.test(line)) : -1;
+  const frontmatterLines = frontmatterEnd > 0 ? sourceLines.slice(1, frontmatterEnd) : [];
   const frontmatterRows = frontmatterLines.length ? yamlTextRows(frontmatterLines.join("\n"), frontmatterLines, true) : [];
-  const textRows = yaml ? yamlTextRows(file.text, lines) : null;
-  const fenced = guide ? fencedRows(lines, frontmatterEnd) : null;
-  const proseRows = guide ? markdownProseRows(lines, frontmatterEnd, fenced) : null;
+  const textRows = yaml ? yamlTextRows(file.text, sourceLines) : null;
+  const fenced = yaml ? null : fencedRows(sourceLines, frontmatterEnd);
+  const listParagraphs = new Set();
+  const proseRows = yaml ? null : markdownProseRows(sourceLines, frontmatterEnd, fenced, listParagraphs);
+  const isIndentedCode = i => !yaml && indentedCode.test(sourceLines[i]) && !listParagraphs.has(i);
+  const lines = yaml ? yamlWithoutComments(sourceLines)
+    : markdownWithoutComments(sourceLines, frontmatterEnd, fenced, isIndentedCode);
+  if (frontmatterLines.length) {
+    const visible = yamlWithoutComments(frontmatterLines);
+    for (let n = 0; n < visible.length; n++) lines[n + 1] = visible[n];
+  }
+  const inCode = inlineCodeLookup(lines);
+  const labelCode = inlineCodeLookup(lines);
   const marksForLine = guide ? markdownMarks(lines, frontmatterEnd, fenced) : null;
+  let definitionRow = -1;
   let resumeLine = -1, resumeColumn = 0;
   for (let i = 0; i < lines.length; i++) {
     const marked = marksForLine?.(i);
@@ -337,7 +350,7 @@ function referencesIn(file, bundleFolders, knownMarkdown = null) {
     const proseRow = !fence && proseRows?.[i];
     const rows = textRows?.[i];
     let rowIndex = 0;
-    function add(raw, kind, instruction = false, mention = false, proseInstruction) {
+    function add(raw, kind, { instruction, mention, proseInstruction, literalPunctuation } = {}) {
       const link = kind !== "text";
       let value = raw.trim();
       const spelling = link ? value : value.replace(/[.,;:!?]+$/, "");
@@ -348,7 +361,7 @@ function referencesIn(file, bundleFolders, knownMarkdown = null) {
       try { value = decodeURIComponent(value.split(/[?#]/)[0]); } catch { /* Verify the literal spelling. */ }
       const anchored = value.startsWith(variable);
       const target = anchored ? value.slice(variable.length) : value;
-      if (!target || /[<>{}*]|\.\.\.|(?:^|\/)path\/to(?:\/|$)/.test(target) || target === "URL") return;
+      if (!target || (!literalPunctuation && /[<>{}*]/.test(target)) || /\.\.\.|(?:^|\/)path\/to(?:\/|$)/.test(target) || target === "URL") return;
       const absolute = /^(?:~(?:\/|$)|\/|file:)/i.test(target) || path.win32.isAbsolute(target);
       const bundled = bundleFolders.has(target.split("/")[0]);
       const conventional = entryDocument && /^(?:\.\/)?(?:scripts|references|assets)\/.+/.test(target);
@@ -378,17 +391,24 @@ function referencesIn(file, bundleFolders, knownMarkdown = null) {
     // Consume a whole link (including its label and title) once. Recognize balanced
     // parentheses in unquoted destinations, and spaces in angle-bracket destinations.
     function linkKind(column, syntax = "markdown") {
-      const indented = !continuation && !yaml && indentedCode.test(line);
+      const indented = !continuation && isIndentedCode(i);
       return fence || indented || escapedMarkdown(line, column) || inCode(i, column) ? "example" : syntax;
     }
-    const destination = /^(?:<([^>]+)>|((?:\\.|[^()\s\\]|\((?:\\.|[^()\\])*\))+))/;
-    const definition = !continuation && !yaml && line.match(/^\s{0,3}\[[^\]]+\]:\s*(.*)$/);
-    if (definition) {
-      const match = definition[1].match(destination);
-      if (match) add(match[1] || match[2], linkKind(line.indexOf("[")));
-      continue;
+    const definition = !continuation && !yaml && line.match(/^ {0,3}\[[^\]]+\]:[ \t]*/);
+    if (definition || i === definitionRow) {
+      const start = definition ? definition[0].length : line.search(/\S/);
+      const dest = start < 0 ? null : destinationAt(line, start);
+      if (dest && (definition || /^\s*(?:"[^"]*"|'[^']*'|\([^()]*\))?\s*$/.test(line.slice(dest.end)))) {
+        add(dest.value, definition ? linkKind(line.indexOf("[")) : "markdown", dest);
+        continue;
+      }
+      if (definition) {
+        if (start === line.length && linkKind(line.indexOf("[")) === "markdown") definitionRow = i + 1;
+        continue;
+      }
     }
-    const token = /`([^`]+)`|\[([^\[\]]*)\]\(\s*|(?:^|[\s'"(=])((?:\$\{CLAUDE_SKILL_DIR\}\/|\.\.?\/|\/|[\p{L}\p{M}\p{N}_@+.~-]+\/)[^\s'"`\])]+|[\p{L}\p{M}\p{N}_@+~-]+(?:\.[\p{L}\p{M}\p{N}_@+-]+)+)|<(img|a)\b((?:"[^"]*"|'[^']*'|[^'"<>])*)>/giu;
+    const afterLabel = linkOpenings(line, column => labelCode(i, column));
+    const token = /`([^`]+)`|(\[)|(?:^|[\s'"(=])((?:\$\{CLAUDE_SKILL_DIR\}\/|\.\.?\/|\/|[\p{L}\p{M}\p{N}_@+.~-]+\/)[^\s'"`\])]+|[\p{L}\p{M}\p{N}_@+~-]+(?:\.[\p{L}\p{M}\p{N}_@+-]+)+)|<(img|a)\b((?:"[^"]*"|'[^']*'|[^'"<>])*)>/giu;
     let match;
     if (continuation) token.lastIndex = resumeColumn;
     const firstWord = line.search(/\S/);
@@ -403,32 +423,15 @@ function referencesIn(file, bundleFolders, knownMarkdown = null) {
           if (attr[1].toLowerCase() === wanted) add(attr[2] || attr[3] || attr[4] || "", linkKind(match.index, "html"));
         }
       } else if (match[2] !== undefined) {
-        if (fence) continue;
-        let destinationLine = i;
-        let offset = token.lastIndex;
-        if (!line.slice(offset).trim() && i + 1 < lines.length) {
-          destinationLine++;
-          offset = lines[destinationLine].search(/\S/);
-          if (offset < 0) continue;
-        }
-        const dest = lines[destinationLine].slice(offset).match(destination);
+        const after = afterLabel.get(match.index);
+        if (fence || after === undefined) continue;
+        const dest = inlineDestination(lines, i, after);
         if (!dest) continue;
-        let lastLine = destinationLine;
-        let endOffset = offset + dest[0].length;
-        const suffix = lines[lastLine].slice(endOffset);
-        const closing = /^\s*(?:"[^"]*"|'[^']*'|\([^()]*\))?\s*\)/;
-        let end = suffix.match(closing);
-        if (!end && /^\s*(?:"[^"]*"|'[^']*'|\([^()]*\))?\s*$/.test(suffix) && lastLine + 1 < lines.length) {
-          lastLine++;
-          endOffset = 0;
-          end = lines[lastLine].match(closing);
-        }
-        if (!end) continue;
-        add((dest[1] || dest[2]).replace(/\\([()])/g, "$1"), linkKind(match.index));
-        if (lastLine === i) token.lastIndex = endOffset + end[0].length;
+        add(dest.value, linkKind(match.index), dest);
+        if (dest.lastLine === i) token.lastIndex = dest.after;
         else {
-          resumeLine = lastLine;
-          resumeColumn = endOffset + end[0].length;
+          resumeLine = dest.lastLine;
+          resumeColumn = dest.after;
           break;
         }
       } else if (match[1] !== undefined) {
@@ -440,7 +443,7 @@ function referencesIn(file, bundleFolders, knownMarkdown = null) {
         // A code span can contain either a single path (including spaces) or a command.
         const span = match[1];
         if (guideProse && knownMarkdown?.has(span)) {
-          add(span, "text", instruction, true);
+          add(span, "text", { instruction, mention: true });
           continue;
         }
         const words = Array.from(span.matchAll(/"([^"]+)"|'([^']+)'|([^\s]+)/g), w => w[1] || w[2] || w[3]);
@@ -450,9 +453,9 @@ function referencesIn(file, bundleFolders, knownMarkdown = null) {
         if (isCommand) {
           for (let w = 0; w < words.length; w++) {
             if (["--output", "--output-dir", "-o"].includes(words[w - 1])) continue;
-            if (!words[w].startsWith("-") && words[w].includes("/")) add(words[w], "text", instruction);
+            if (!words[w].startsWith("-") && words[w].includes("/")) add(words[w], "text", { instruction });
           }
-        } else add(span, "text", instruction);
+        } else add(span, "text", { instruction });
       } else if (!/(?:^|\s)(?:--output(?:-dir)?|-o)\s*=?\s*$/.test(prefix)) {
         const raw = match[3];
         const column = token.lastIndex - raw.length;
@@ -462,7 +465,7 @@ function referencesIn(file, bundleFolders, knownMarkdown = null) {
           const value = frontmatterRows[i - 1]?.[0];
           const prior = value && column >= value.start && token.lastIndex <= value.end ? value.prior : "";
           proseInstruction = instructionBefore(line, match.index, proseStart, prior);
-        } else if (!inline && proseRow && !marked(column)) {
+        } else if (!inline && guide && proseRow && !marked(column)) {
           proseInstruction = instructionBefore(line, match.index, proseRow.start, proseRow.prior);
         }
         while (rows?.[rowIndex]?.end < token.lastIndex) rowIndex++;
@@ -471,7 +474,7 @@ function referencesIn(file, bundleFolders, knownMarkdown = null) {
           const before = line.slice(Math.max(row.start, match.index - 100), match.index);
           proseInstruction = instructionVerb.test(before) || instructionVerb.test((row.prior + before).slice(-100));
         }
-        add(raw, "text", instruction, guideProse && !inline, proseInstruction);
+        add(raw, "text", { instruction, mention: guideProse && !inline, proseInstruction });
       }
     }
   }

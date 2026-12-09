@@ -89,6 +89,10 @@ For multiple extra fields, the message lists each field and product separated by
 
 Name format and folder matching use the decoded YAML name, including spaces inside quotes. The 1,024-character description limit counts Unicode code points. A supplementary character such as an emoji counts once.
 
+Markdown link destinations decode semicolon-terminated HTML character references and backslash-escaped ASCII punctuation once. The checker supports 32 nested square-bracket pairs in a label, counting the outer pair, and 32 nested parenthesis pairs inside a destination. When a reference definition puts the destination on the next line, the finding points to that line. List continuation paragraphs use the item's content indentation. HTML comments in Markdown and YAML comments in frontmatter and `agents/openai.yaml` contribute no references. A missing conventional bundle path in an indented code example still produces `broken-reference`.
+
+A folder containing only `.DS_Store`, `Thumbs.db` or `desktop.ini` is empty for skill discovery. An ordinary draft file in a candidate folder still triggers `missing-skill-md` when the guide is absent.
+
 ## Project Checker report
 
 | Top-level keys | Value |

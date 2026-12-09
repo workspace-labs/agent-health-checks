@@ -158,4 +158,4 @@ function refusedSymlinkDigest(parts) {
   return crypto.createHash("sha256").update(["skill-symlink-refusal", ...parts].join("\0")).digest("hex");
 }
 
-module.exports = { collectFiles, digestFiles, refusedSymlinkDigest };
+module.exports = { DESKTOP_METADATA, collectFiles, digestFiles, refusedSymlinkDigest };

@@ -41,6 +41,8 @@ Asking the agent that is about to do the work is not an answer. That's an opinio
 
 Skills Checker compares the decoded skill name with its folder, validates the shape of optional frontmatter fields and counts description length in Unicode code points.
 
+It resolves nested Markdown links and wrapped reference definitions, ignores references in comments and skips folders containing only desktop metadata.
+
 Every project report counts the JavaScript and TypeScript files its code rules examined and names other recognized languages it saw. A Python-only or Go-only project gets a coverage finding and a **Watch** status. A mixed project can also get a coverage finding when enough of its source uses other languages.
 
 **Two, not one.** Instructions and source code are different material with different risks, and one report that mixes them serves neither. Separate checkers get precise triggers, tighter boundaries, and a report you can read in one sitting.
