@@ -12,7 +12,7 @@ const { inspectRoot, hasGuide, discoveryDirectory, discoverInstalls, uncheckedLo
 const { parseCli, compactSkill, terminalText, printHuman } = require("./skill-report");
 const { addLookAlikes } = require("./skill-look-alike");
 
-const CHECKER_VERSION = "0.14.0";
+const CHECKER_VERSION = "0.15.0";
 const DEFAULT_LIMITS = Object.freeze({ maxFiles: 320, maxFileBytes: 1024 * 1024, maxTotalBytes: 6 * 1024 * 1024 });
 
 function mergeInstallations(copies) {

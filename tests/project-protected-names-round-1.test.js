@@ -154,6 +154,7 @@ test("SRC-01 expiry during an index read retains the protected-file finding", t 
   let indexReads = 0;
   let clock = 1000;
   t.mock.method(Date, "now", () => clock);
+  t.mock.method(process, "cpuUsage", () => ({ user: clock * 1000, system: 0 }));
   t.mock.method(fs, "openSync", (file, ...args) => {
     const fd = open(file, ...args);
     if (file === index) indexFd = fd;

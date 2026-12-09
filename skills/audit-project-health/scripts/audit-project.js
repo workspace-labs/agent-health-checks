@@ -12,10 +12,11 @@ const { relativeImportLiterals, maskJsxForCodeRules } = require("./import-contex
 const { importProjectContext, createImportResolver, importDiskPath } = require("./import-resolution");
 const { isBundledSource, bundledSourceNotices } = require("./bundled-source");
 const { readGitTrackedPaths } = require("./git-index");
+const { scanBudget } = require("./project-budget");
 const { parsePackage } = require("./package-text");
 const { pathNotice, groupPathNotices, humanReport } = require("./project-report");
 
-const CHECKER_VERSION = "0.14.0";
+const CHECKER_VERSION = "0.15.0";
 const DEFAULT_LIMITS = Object.freeze({
   maxFiles: 2400,
   maxFileBytes: 512 * 1024,
@@ -211,7 +212,7 @@ function anyProjectFile(names, fileSet, root, probe) {
   return result;
 }
 
-function missingAfterCheck(found, subject, collected, incomplete = collected.limited, entry) {
+function missingAfterCheck(found, subject, collected, incomplete = false, entry) {
   if (found === true) return false;
   if (found === false && !incomplete) return true;
   const notice = {
@@ -224,17 +225,18 @@ function missingAfterCheck(found, subject, collected, incomplete = collected.lim
 
 function missingPackageEntry(entry, field, root, probe, collected, missingOutputFolder) {
   const absolute = path.resolve(root, entry);
-  const found = resolveNodeEntry(absolute, probe);
+  const found = probe ? resolveNodeEntry(absolute, probe) : null;
   if (found === true) return false;
   const subject = `package.json ${field} entry ${entry}`;
-  if (found === false && missingOutputFolder(absolute)) {
+  const missingOutput = found === false ? missingOutputFolder(absolute) : "";
+  if (missingOutput) {
     collected.notices.push(pathNotice(entry, {
       code: "package-entry-not-built", actionable: false,
       message: `${subject}: not built yet, cannot confirm.`,
     }));
     return false;
   }
-  return missingAfterCheck(found, subject, collected, collected.limited, entry);
+  return missingAfterCheck(missingOutput === null ? null : found, subject, collected, false, entry);
 }
 
 function detectStack(files, pkg) {
@@ -298,11 +300,8 @@ function importCheckOrder(files, pkg) {
   return first.concat(rest);
 }
 
-function reportVerdict(rawFindings, notices, reportDigest, timedOut) {
-  // Expiration can follow an absence found earlier in the same audit.
-  const absences = new Set(["missing-readme", "missing-package-entry", "missing-package-bin",
-    "missing-test-script", "missing-lockfile", "broken-relative-import", "pwa-missing-manifest", "pwa-missing-worker"]);
-  const evidence = timedOut ? rawFindings.filter(f => !absences.has(f.code)) : rawFindings.slice();
+function reportVerdict(rawFindings, notices, reportDigest) {
+  const evidence = rawFindings.slice();
   for (const notice of notices) {
     if (notice.actionable === false || notice.code === "oversized-text" || notice.code === "symlink-unresolved") continue;
     evidence.push({
@@ -335,6 +334,8 @@ function auditProject(options = {}) {
   const started = Date.now();
   const requested = path.resolve(String(options.projectPath || options.path || process.cwd()));
   const limits = normalizeLimits(options.limits);
+  const budget = scanBudget(limits, started);
+  const timeExpired = () => budget.expired();
   const projectId = String(options.projectId || path.basename(requested));
   const projectName = String(options.projectName || projectId);
   function unavailable(reason, code = "project-unavailable") {
@@ -350,7 +351,8 @@ function auditProject(options = {}) {
       schemaVersion: 1, checkerVersion: CHECKER_VERSION, readOnly: true, projectId, projectName, root: requested,
       digest: reportDigest, status: "Unavailable", statusKey: "unavailable", stack: ["Unknown"],
       summary: { findings: 1, confirmed: 1, likely: 0, recommendation: 0, high: 1 },
-      findings: [finding], notices: [coverageNotice(0)], limits, fileCount: 0, totalBytes: 0, durationMs: Date.now() - started,
+      findings: [finding], notices: [coverageNotice(0)], limits, fileCount: 0, totalBytes: 0, durationMs: budget.duration(),
+      scan: { ...budget.scan(), complete: false },
       disclaimer: "Static evidence only. No project code was executed or changed.",
     };
   }
@@ -358,40 +360,36 @@ function auditProject(options = {}) {
   if (options.profile !== undefined && options.profile !== "workspace") {
     return unavailable("Unknown profile: " + String(options.profile));
   }
-  let root;
-  let rootEntries;
+  let root = requested;
+  let rootEntries = [];
   try {
-    const stat = fs.statSync(requested);
-    if (!stat.isDirectory()) throw new Error("Target is not a directory");
-    root = fs.realpathSync(requested);
-    // Compare native spellings for refusal while preserving the scan and report path.
-    const nativeRoot = fs.realpathSync.native(root);
-    if (nativeRoot === path.parse(nativeRoot).root || inside(nativeRoot, fs.realpathSync.native(os.homedir()))) {
-      return unavailable("This folder is too broad to audit. Name the project folder itself.", "project-root-refused");
+    if (!timeExpired()) {
+      const stat = fs.statSync(requested);
+      if (!stat.isDirectory()) throw new Error("Target is not a directory");
     }
-    rootEntries = fs.readdirSync(root, { withFileTypes: true });
+    if (!timeExpired()) root = fs.realpathSync(requested);
+    if (!timeExpired()) {
+      // Compare native spellings for refusal while preserving the scan and report path.
+      const nativeRoot = fs.realpathSync.native(root);
+      if (!timeExpired() && (nativeRoot === path.parse(nativeRoot).root ||
+          inside(nativeRoot, fs.realpathSync.native(os.homedir())))) {
+        return unavailable("This folder is too broad to audit. Name the project folder itself.", "project-root-refused");
+      }
+    }
+    if (!timeExpired()) rootEntries = fs.readdirSync(root, { withFileTypes: true });
   } catch (error) {
     return unavailable(error.message);
   }
 
-  const collected = collectProject(root, limits, rootEntries, started, options.profile);
-  let timedOut = false;
-  function timeExpired() {
-    if (!timedOut && Date.now() - started >= limits.maxDurationMs) {
-      timedOut = true;
-      collected.limited = true;
-      const message = `Stopped after the ${limits.maxDurationMs}ms time bound.`;
-      if (!collected.notices.some(n => n.code === "scan-limit" && n.message === message)) {
-        collected.notices.push({ code: "scan-limit", message });
-      }
-    }
-    return timedOut;
-  }
+  const collected = collectProject(root, limits, rootEntries, started, options.profile, budget);
+  // This notice is emitted from the final budget state after the rules pass.
+  const collectionLimit = collected.notices.findIndex(item => item.code === "scan-limit");
+  if (collectionLimit >= 0) collected.notices.splice(collectionLimit, 1);
   const probe = createPathProbe(root, requested, timeExpired);
   const fileMap = new Map(collected.files.map((file) => [file.rel, file]));
   const fileSet = new Set(fileMap.keys());
   const packageFile = fileMap.get("package.json");
-  const parsed = timeExpired() ? { value: null } : parsePackage(packageFile);
+  const parsed = parsePackage(packageFile);
   const digestInput = collected.files.map((file) => `${file.rel}\0${file.digest}`).join("\0");
   const reportDigest = hash(digestInput || `empty:${root}`);
   const rawFindings = [];
@@ -434,11 +432,11 @@ function auditProject(options = {}) {
   const pkg = parsed.value;
   const importContext = importProjectContext({ pkg, fileMap, rootEntries, timeExpired });
   const { resolveRelativeImport, missingOutputFolder } = createImportResolver({
-    root, probe, fileMap, importContext, isIgnored: collected.ignoreRules.matchesDirectory,
+    root, probe, fileMap, importContext, timeExpired, isIgnored: collected.ignoreRules.matchesDirectory,
   });
   const stack = detectStack(collected.files, pkg);
   const readmeNames = rootEntries.filter(entry => /^readme(?:\.(?:md|markdown|txt|rst))?$/i.test(entry.name)).map(entry => entry.name);
-  if (missingAfterCheck(anyProjectFile(readmeNames, fileSet, root, probe), "Root README.md", collected)) add({
+  if (missingAfterCheck(timeExpired() ? null : anyProjectFile(readmeNames, fileSet, root, probe), "Root README.md", collected)) add({
     code: "missing-readme", category: "maintainability", severity: "low", confidence: "recommendation",
     message: "No root README.md was found.", file: ".", line: 1,
     impact: "Future contributors and agents must reverse-engineer how to run and verify the project.",
@@ -446,9 +444,9 @@ function auditProject(options = {}) {
     recommendation: "Add a short README covering purpose, setup, run, test, and current behavior.",
   });
 
-  if (pkg && !timeExpired()) {
+  if (pkg) {
     const main = typeof pkg.main === "string" ? pkg.main.replace(/^\.\//, "") : "";
-    if (main && missingPackageEntry(main, "main", root, probe, collected, missingOutputFolder)) add({
+    if (main && missingPackageEntry(main, "main", root, timeExpired() ? null : probe, collected, missingOutputFolder)) add({
       code: "missing-package-entry", category: "bug", severity: "high", confidence: "confirmed",
       message: `package.json declares a missing main entry: ${main}`, file: "package.json", line: lineAt(packageFile.text, packageFile.text.indexOf('"main"')),
       impact: "Node or Electron cannot launch through the declared package entry.",
@@ -459,8 +457,7 @@ function auditProject(options = {}) {
       : pkg.bin && typeof pkg.bin === "object" && !Array.isArray(pkg.bin) ? Object.values(pkg.bin) : [];
     const binEntries = new Set(bins.filter(value => typeof value === "string").map(value => value.replace(/^\.\//, "")));
     for (const entry of binEntries) {
-      if (timeExpired()) break;
-      if (entry && missingPackageEntry(entry, "bin", root, probe, collected, missingOutputFolder)) add({
+      if (entry && missingPackageEntry(entry, "bin", root, timeExpired() ? null : probe, collected, missingOutputFolder)) add({
         code: "missing-package-bin", category: "bug", severity: "high", confidence: "confirmed",
         message: `package.json declares a missing bin entry: ${entry}`,
         file: "package.json", line: lineAt(packageFile.text, packageFile.text.indexOf('"bin"')),
@@ -471,7 +468,7 @@ function auditProject(options = {}) {
     }
     const scripts = pkg.scripts || {};
     const testScript = typeof scripts.test === "string" ? scripts.test.trim() : "";
-    if (!testScript || /^echo\s+(["']?)(?:error:\s*)?no test specified\1\s*&&\s*exit\s+1$/i.test(testScript)) add({
+    if (!timeExpired() && (!testScript || /^echo\s+(["']?)(?:error:\s*)?no test specified\1\s*&&\s*exit\s+1$/i.test(testScript))) add({
       code: "missing-test-script", category: "tests", severity: "medium", confidence: "recommendation",
       message: "The package has no usable test script.", file: "package.json", line: lineAt(packageFile.text, Math.max(0, packageFile.text.indexOf('"scripts"'))),
       impact: "Regressions are harder to detect consistently across agents and machines.",
@@ -480,7 +477,7 @@ function auditProject(options = {}) {
     });
     const dependencyCount = Object.keys(pkg.dependencies || {}).length + Object.keys(pkg.devDependencies || {}).length;
     const lockfiles = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
-    if (dependencyCount && missingAfterCheck(anyProjectFile(lockfiles, fileSet, root, probe), "Dependency lockfile", collected)) add({
+    if (dependencyCount && missingAfterCheck(timeExpired() ? null : anyProjectFile(lockfiles, fileSet, root, probe), "Dependency lockfile", collected)) add({
       code: "missing-lockfile", category: "maintainability", severity: "medium", confidence: "likely",
       message: "Dependencies are declared but no recognized lockfile was found.", file: "package.json", line: 1,
       impact: "Installs may resolve different dependency versions across machines or agents.",
@@ -490,16 +487,17 @@ function auditProject(options = {}) {
   }
 
   const runtimeSourceFiles = [];
-  const bundledFiles = [];
+  const bundledFiles = new Set();
   for (const file of collected.files) {
     if (timeExpired()) break;
     if (file.binary || file.skipped || !isRuntimeSource(file.rel, options.profile)) continue;
     const bundled = isBundledSource(file, timeExpired);
     if (bundled === null) break;
-    if (bundled) bundledFiles.push(file.rel);
+    if (bundled) bundledFiles.add(file.rel);
     else runtimeSourceFiles.push(file);
   }
-  collected.notices.push(...bundledSourceNotices(bundledFiles));
+  collected.notices.push(...bundledSourceNotices([...bundledFiles]));
+  const importExaminedSources = new Set();
   const examinedSources = new Set();
   const importsAwaitingOutput = new Map();
   const importLimit = 24;
@@ -513,6 +511,7 @@ function auditProject(options = {}) {
       if (index < (reportedThrough.get(base) ?? 0)) continue;
       const resolved = reanchored ? null : resolveRelativeImport(file, base);
       if (resolved === null) {
+        if (timeExpired()) missingAfterCheck(null, `Relative import ${spelling} in ${file.rel}`, collected);
         collected.notices.push({ code: "import-not-checked", actionable: false, message: `Could not check relative import ${spelling} in ${file.rel}.` });
         continue;
       }
@@ -545,7 +544,7 @@ function auditProject(options = {}) {
         recommendation: "Correct the import path or restore the missing module without changing unrelated imports.",
       });
     }
-    if (!timeExpired()) examinedSources.add(file.rel);
+    if (!timeExpired()) importExaminedSources.add(file.rel);
   }
   for (const [folder, { count, file, line }] of importsAwaitingOutput) {
     const imports = count === 1 ? "relative import points" : "relative imports point";
@@ -555,12 +554,12 @@ function auditProject(options = {}) {
     });
   }
 
-  if (stack.includes("PWA") && !timeExpired()) {
+  if (stack.includes("PWA")) {
     const hasManifest = [...fileSet].some((name) => /(?:^|\/)(?:manifest\.json|(?:manifest|site)\.webmanifest)$/i.test(name));
     const workerNames = ["service-worker.js", "service-worker.ts", "sw.js", "sw.ts"];
     const conventionalWorkers = ["", "public", "src"].flatMap(dir => workerNames.map(name => path.posix.join(dir, name)));
-    const hasWorker = anyProjectFile([...collected.workerPaths, ...conventionalWorkers], fileSet, root, probe);
-    const incompleteWorkerSearch = collected.limited || collected.incompleteDirectories.size > 0;
+    const hasWorker = timeExpired() ? null : anyProjectFile([...collected.workerPaths, ...conventionalWorkers], fileSet, root, probe);
+    const incompleteWorkerSearch = collected.limited || collected.incompleteDirectories.size > 0 || timeExpired();
     if (!hasManifest && !incompleteWorkerSearch && !timeExpired()) add({ code: "pwa-missing-manifest", category: "structure", severity: "medium", confidence: "likely", message: "PWA tooling is present but no web app manifest was found.", file: "package.json", line: 1, impact: "Install metadata and standalone behavior may be incomplete.", verify: "Inspect framework-generated metadata and the built output before treating this as a defect.", recommendation: "Add or explicitly generate a valid web app manifest." });
     if (missingAfterCheck(hasWorker, "Source service worker", collected, incompleteWorkerSearch)) add({ code: "pwa-missing-worker", category: "performance", severity: "medium", confidence: "recommendation", message: "PWA tooling is present but no source service worker was found.", file: "package.json", line: 1, impact: "Offline and caching behavior may depend entirely on generated framework output.", verify: "Inspect the production build and registration path.", recommendation: "Document the generated worker or add an intentional offline strategy." });
   }
@@ -673,6 +672,7 @@ function auditProject(options = {}) {
       dynamicExecCount += evidence.dynamic.length;
       if (!dynamicExecEvidence) dynamicExecEvidence = { file: file.rel, line: lineAt(file.text, evidence.dynamic[0]) };
     }
+    if (importExaminedSources.has(file.rel) && !timeExpired()) examinedSources.add(file.rel);
   }
   if (toolingLogs) collected.notices.push({
     code: "tooling-console-output", actionable: false, classification: "unpackaged-tool-output",
@@ -694,16 +694,39 @@ function auditProject(options = {}) {
     recommendation: "Use a checker that examines those languages.",
   });
 
-  const expiredBeforeReport = timeExpired();
-  let verdict = reportVerdict(rawFindings, collected.notices, reportDigest, expiredBeforeReport);
-  // Formatting and hashing evidence also consumes time. An expiry here needs
-  // a final partial verdict, including the scan-limit notice just recorded.
-  if (!expiredBeforeReport && timeExpired()) verdict = reportVerdict(rawFindings, collected.notices, reportDigest, true);
+  const unjudged = new Set([...collected.unreadSources, ...collected.failedSources]);
+  for (const file of collected.files) {
+    if (!file.binary && isRuntimeSource(file.rel, options.profile) &&
+        !examinedSources.has(file.rel) && !bundledFiles.has(file.rel)) unjudged.add(file.rel);
+  }
+  const unjudgedSources = [...unjudged].sort();
+  timeExpired();
+  function verdictWithLimits() {
+    const limitNotice = budget.notice();
+    return reportVerdict(rawFindings, limitNotice ? [...collected.notices, limitNotice] : collected.notices, reportDigest);
+  }
+  const beforeReport = budget.notice()?.message;
+  let verdict = verdictWithLimits();
+  // Preparing the report can reach a time bound after the checks finished.
+  timeExpired();
+  const limitNotice = budget.notice();
+  if (beforeReport !== limitNotice?.message) verdict = verdictWithLimits();
+  if (limitNotice) collected.notices.push(limitNotice);
+  const scan = budget.scan(unjudgedSources);
+  const judgedFile = examinedSources.size || importExaminedSources.size || packageFile ||
+    rawFindings.some(f => f.code !== "source-not-read" && f.code !== "code-not-examined" && f.code !== "missing-readme") ||
+    collected.files.some(file => !file.skipped && !file.binary && !isRuntimeSource(file.rel, options.profile));
+  const stoppedBeforeJudgment = !judgedFile && scan.stoppedBy.some(bound => bound === "time" || bound === "wall");
+  if (stoppedBeforeJudgment) collected.notices.push({
+    code: "project-unavailable", actionable: false,
+    message: "Stopped before any file was judged. Run again on a quieter machine or with a higher --max-duration-ms.",
+  });
   return {
     schemaVersion: 1, checkerVersion: CHECKER_VERSION, readOnly: true, projectId, projectName, root, digest: reportDigest,
-    status: verdict.status, statusKey: verdict.statusKey, stack, summary: verdict.summary,
+    status: stoppedBeforeJudgment ? "Unavailable" : verdict.status,
+    statusKey: stoppedBeforeJudgment ? "unavailable" : verdict.statusKey, stack, summary: verdict.summary, scan,
     findings: verdict.findings, notices: groupPathNotices(collected.notices), limits, fileCount: collected.files.length + collected.linkCount,
-    totalBytes: collected.totalBytes, durationMs: Date.now() - started,
+    totalBytes: collected.totalBytes, durationMs: budget.duration(),
     disclaimer: "Static evidence only. No project code was executed, fetched, installed, or changed.",
   };
 }

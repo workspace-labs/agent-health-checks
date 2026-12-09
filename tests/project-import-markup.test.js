@@ -5,7 +5,6 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { performance } = require("node:perf_hooks");
 const { auditProject } = require("../skills/audit-project-health/scripts/audit-project");
 
 function check(t, file, lines, expected, newline = "\n") {
@@ -206,7 +205,7 @@ test("a plain TypeScript assertion leaves quoted import examples quiet", t => ch
   "const example = \"import('./example')\";",
 ], []));
 
-test("512 KiB of deeply nested markup, templates and braces completes within one second", () => {
+test("512 KiB of deeply nested markup, templates and braces completes within one second of CPU time", () => {
   const { executableImportWordStarts } = require("../skills/audit-project-health/scripts/import-context");
   const open = '<Box>{`text ${({ slot: ';
   const close = '}).slot}`}</Box>';
@@ -216,10 +215,11 @@ test("512 KiB of deeply nested markup, templates and braces completes within one
   const depth = Math.floor((size - middle.length - end.length) / (open.length + close.length));
   const source = (open.repeat(depth) + middle + close.repeat(depth) + end).padEnd(size);
   assert.equal(Buffer.byteLength(source), size);
-  const start = performance.now();
+  const start = process.cpuUsage();
   const words = executableImportWordStarts(source);
-  const elapsed = performance.now() - start;
+  const usage = process.cpuUsage(start);
+  const cpuMs = (usage.user + usage.system) / 1000;
   assert.ok(words.has(source.indexOf(middle)));
   assert.ok(words.has(source.lastIndexOf("import")));
-  assert.ok(elapsed < 1000, `reader took ${elapsed.toFixed(1)} ms`);
+  assert.ok(cpuMs < 1000, `reader took ${cpuMs.toFixed(1)} CPU ms`);
 });

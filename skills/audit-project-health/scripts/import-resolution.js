@@ -45,7 +45,7 @@ function candidateFiles(base, typescript, { bundler, mobile, vue }) {
   return candidates;
 }
 
-function createImportResolver({ root, probe, fileMap, importContext, isIgnored = () => false }) {
+function createImportResolver({ root, probe, fileMap, importContext, isIgnored = () => false, timeExpired = () => false }) {
   function knownOutputFolder(rel) {
     const name = path.posix.basename(rel);
     return name === "node_modules" || (name !== "vendor" && ROOT_OUTPUT_DIRS.has(name)) || rel === importContext.outDir;
@@ -65,8 +65,9 @@ function createImportResolver({ root, probe, fileMap, importContext, isIgnored =
       const target = path.resolve(root, prefix);
       const directory = probe(target, "directory");
       if (directory === true) continue;
-      if (directory === null || probe(target) !== false) return "";
-      return known || isIgnored(prefix, leaf) ? prefix : "";
+      if (directory === null || probe(target) !== false) return timeExpired() ? null : "";
+      const excluded = known || isIgnored(prefix, leaf);
+      return timeExpired() ? null : excluded ? prefix : "";
     }
     return "";
   }
@@ -92,7 +93,9 @@ function createImportResolver({ root, probe, fileMap, importContext, isIgnored =
     const main = path.resolve(directory, pkg.main);
     const resolved = resolveNodeEntry(main, probe);
     if (resolved !== false) return resolved;
-    return absent === null ? null : (missingOutputFolder(main) || false);
+    if (absent === null) return null;
+    const output = missingOutputFolder(main);
+    return output === "" ? false : output;
   }
 
   function resolveRelativeImport(file, base) {
@@ -121,7 +124,9 @@ function createImportResolver({ root, probe, fileMap, importContext, isIgnored =
       }
     }
     if (unresolved === null) return null;
-    return missingOutputFolder(path.resolve(root, base)) || (rootDirs === null ? null : false);
+    const output = missingOutputFolder(path.resolve(root, base));
+    if (output !== "") return output;
+    return rootDirs === null ? null : false;
   }
 
   return { resolveRelativeImport, missingOutputFolder };

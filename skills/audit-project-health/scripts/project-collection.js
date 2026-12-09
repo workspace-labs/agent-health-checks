@@ -6,6 +6,7 @@ const crypto = require("node:crypto");
 const { pathNotice } = require("./project-report");
 const { projectContext } = require("./project-context");
 const { createIgnoreRules } = require("./project-ignore");
+const { scanBudget } = require("./project-budget");
 const { hasUtf16Mark, packageReadProblem } = require("./package-text");
 
 const WORKSPACE_ARTIFACT_DIRS = new Map([
@@ -32,7 +33,8 @@ const DESKTOP_METADATA = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
 const BINARY_EXT = new Set([
   ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".icns", ".pdf", ".zip",
   ".gz", ".7z", ".tar", ".apk", ".aab", ".woff", ".woff2", ".ttf", ".otf", ".mp3", ".mp4", ".mov",
-  ".avi", ".dmg", ".app", ".exe", ".dll", ".so", ".dylib", ".wasm", ".sqlite",
+  ".wav", ".ogg", ".flac", ".m4a", ".aac", ".bmp", ".tif", ".tiff", ".heic", ".psd",
+  ".eot", ".jar", ".class", ".dex", ".avi", ".dmg", ".app", ".exe", ".dll", ".so", ".dylib", ".wasm", ".sqlite",
 ]);
 const SOURCE_EXT = new Set([".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"]);
 // Recognize other source languages by filename without claiming to analyze them.
@@ -70,6 +72,7 @@ function hasZipSignature(absolute, listed, timeExpired) {
   try {
     if (fs.realpathSync(absolute) !== absolute || timeExpired()) return false;
     fd = fs.openSync(absolute, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    if (timeExpired()) return false;
     const opened = fs.fstatSync(fd);
     if (!opened.isFile() || opened.dev !== listed.dev || opened.ino !== listed.ino || timeExpired()) return false;
     const header = Buffer.alloc(4);
@@ -121,11 +124,12 @@ function shouldSkipFolder(name, profile) {
   return SKIP_DIRS.has(name) || (profile === "workspace" && (name === ".pipeline" || WORKSPACE_ARTIFACT_DIRS.has(name)));
 }
 
-function collectProject(root, limits, rootEntries, started = Date.now(), profile) {
+function collectProject(root, limits, rootEntries, started, profile, budget = scanBudget(limits, started)) {
   const files = [];
   const pending = [];
   const unread = new Set();
-  let admitted = 0;
+  const failedSources = new Set();
+  let inspectedLinks = 0;
   let linkCount = 0;
   const notices = [];
   let context;
@@ -137,17 +141,34 @@ function collectProject(root, limits, rootEntries, started = Date.now(), profile
   const ignoredFolders = new Set();
   let packageReadError = "";
   let totalBytes = 0;
-  let limited = false;
-
-  function stop(reason) {
-    if (!limited) notices.push({ code: "scan-limit", message: reason });
-    limited = true;
-  }
+  let listing = true;
+  let listingCutShort = false;
 
   function timeExpired() {
-    if (Date.now() - started < limits.maxDurationMs) return false;
-    stop(`Stopped after the ${limits.maxDurationMs}ms time bound.`);
-    return true;
+    const expired = budget.expired(listing ? 0.5 : 1);
+    if (expired && listing) listingCutShort = true;
+    return expired;
+  }
+
+  function reportLink(rel, absolute, counted) {
+    if (counted) linkCount++;
+    if (inspectedLinks >= limits.maxFiles || timeExpired()) return;
+    inspectedLinks++;
+    let real = "";
+    let resolutionCode = "";
+    try { real = fs.realpathSync(absolute); }
+    catch (error) { resolutionCode = error && error.code ? error.code : "unresolved"; }
+    const escaped = real && !inside(root, real);
+    // Keep a bounded safety check on known links even when higher priority source
+    // took the file slots. Only admitted links contribute to the collected count.
+    if (!counted && !escaped) return;
+    notices.push(pathNotice(rel, {
+      code: resolutionCode ? "symlink-unresolved" : escaped ? "symlink-escape" : "symlink-skipped",
+      ...(real && !escaped ? { actionable: false, classification: "in-project-symlink" } : {}),
+      message: resolutionCode
+        ? `Skipped unresolved symlink (${resolutionCode}): ${rel}`
+        : escaped ? `Refused symlink escaping the project: ${rel}` : `Skipped symlink: ${rel}`,
+    }));
   }
 
   const ignoreRules = createIgnoreRules(root, limits, timeExpired);
@@ -185,75 +206,59 @@ function collectProject(root, limits, rootEntries, started = Date.now(), profile
     const rootLevel = dir === root;
     const parentRel = rootLevel ? "" : displayPath(root, dir) + "/";
     const outputParent = rootLevel || entries.some(entry => OUTPUT_MARKERS.has(entry.name) && entry.isFile());
+    const directories = [];
+    // Keep candidates returned by this listing even if it used up the listing
+    // allowance. Collecting those names starts no further disk operation.
     for (const entry of entries) {
       const rel = parentRel + entry.name;
-      if (entry.isFile() && isRuntimeSource(rel, profile) && !isProtectedFile(entry.name, rel) &&
-          !(profile === "workspace" && WORKSPACE_ARTIFACT_FILE.test(entry.name))) unread.add(rel);
-      if (!entry.isDirectory()) continue;
-      if (shouldSkipFolder(entry.name, profile) || (outputParent && ROOT_OUTPUT_DIRS.has(entry.name)) ||
-          (isNonProductionSource(rel, profile) && !isNonProductionSource(parentRel, profile))) excludedFolders.add(rel);
+      if (entry.isDirectory()) {
+        directories.push(entry.name);
+        if (shouldSkipFolder(entry.name, profile) || (outputParent && ROOT_OUTPUT_DIRS.has(entry.name)) ||
+            (isNonProductionSource(rel, profile) && !isNonProductionSource(parentRel, profile))) excludedFolders.add(rel);
+        continue;
+      }
+      if (DESKTOP_METADATA.has(entry.name)) continue;
+      if (!rootLevel && entry.name === "package.json") nestedPackages.push(rel);
+      if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      const protectedFile = entry.isFile() && isProtectedFile(entry.name, rel);
+      if (profile === "workspace" && entry.isFile() && !protectedFile && WORKSPACE_ARTIFACT_FILE.test(entry.name)) {
+        notices.push(pathNotice(rel, {
+          code: "workspace-artifact-excluded",
+          message: `Excluded Workspace artifact file ${rel}; it was not scanned as shipped project source.`,
+          actionable: false,
+          classification: "workspace-editor-backup",
+        }));
+        continue;
+      }
+      if (entry.isFile() && !protectedFile && isRuntimeSource(rel, profile)) unread.add(rel);
+      if (/(?:service-worker|sw)\.(?:js|ts)$/i.test(entry.name)) workerPaths.push(rel);
+      pending.push({ rel, absolute: path.join(dir, entry.name), ext, protectedFile, link: entry.isSymbolicLink() });
     }
     if (timeExpired()) return;
     ignoreRules.readDirectory(dir, entries);
     if (rootLevel) artifactContext();
-    // Inspect root files and src before a large asset tree can exhaust the budget.
-    function rootPriority(entry) {
-      if (entry.name === "package.json" && entry.isFile()) return -1;
-      if (!entry.isDirectory()) return 0;
-      return entry.name === "src" ? 1 : 2;
-    }
-    entries.sort((a, b) => {
-      const priority = dir === root ? rootPriority(a) - rootPriority(b) : 0;
-      return priority || compareNames(a.name, b.name);
+    // Discover source in root src before large non-source trees.
+    directories.sort((a, b) => {
+      if (rootLevel && (a === "src" || b === "src") && a !== b) return a === "src" ? -1 : 1;
+      return compareNames(a, b);
     });
 
-    for (const entry of entries) {
+    for (const name of directories) {
       if (timeExpired()) return;
-      const absolute = path.join(dir, entry.name);
-      if (!entry.isDirectory() && DESKTOP_METADATA.has(entry.name)) continue;
-      const rel = displayPath(root, absolute);
-      if (dir !== root && entry.name === "package.json" && !entry.isDirectory()) nestedPackages.push(rel);
-      // Once full, discover eligible names only. Never resolve another link or read another file.
-      if (!entry.isDirectory() && admitted >= limits.maxFiles) {
-        const exemptBackup = profile === "workspace" && entry.isFile() &&
-          WORKSPACE_ARTIFACT_FILE.test(entry.name) && !isProtectedFile(entry.name, rel);
-        if ((entry.isFile() || entry.isSymbolicLink()) && !exemptBackup) {
-          stop(`Stopped at the ${limits.maxFiles}-file bound.`);
-        }
-        continue;
-      }
+      const absolute = path.join(dir, name);
+      const rel = parentRel + name;
       let stat;
       try { stat = fs.lstatSync(absolute); } catch {
-        unread.delete(rel);
         incompleteDirectories.add(displayPath(root, dir));
         continue;
       }
-      if (stat.isSymbolicLink() || !stat.isFile()) unread.delete(rel);
       if (timeExpired()) return;
-      if (/(?:service-worker|sw)\.(?:js|ts)$/i.test(entry.name) && (stat.isSymbolicLink() || stat.isFile())) {
-        workerPaths.push(displayPath(root, absolute));
-      }
-      if (stat.isSymbolicLink()) {
-        admitted++;
-        linkCount++;
-        let real = "";
-        let resolutionCode = "";
-        try { real = fs.realpathSync(absolute); }
-        catch (error) { resolutionCode = error && error.code ? error.code : "unresolved"; }
-        notices.push(pathNotice(rel, {
-          code: resolutionCode ? "symlink-unresolved" : real && !inside(root, real) ? "symlink-escape" : "symlink-skipped",
-          ...(real && inside(root, real) ? { actionable: false, classification: "in-project-symlink" } : {}),
-          message: resolutionCode
-            ? `Skipped unresolved symlink (${resolutionCode}): ${displayPath(root, absolute)}`
-            : real && !inside(root, real) ? `Refused symlink escaping the project: ${displayPath(root, absolute)}` : `Skipped symlink: ${displayPath(root, absolute)}`,
-        }));
-        continue;
-      }
       if (stat.isDirectory()) {
         const ignored = ignoreRules.matchesDirectory(rel);
         if (ignored) ignoredFolders.add(rel);
-        const skipByName = shouldSkipFolder(entry.name, profile) || (outputParent && ROOT_OUTPUT_DIRS.has(entry.name));
-        if (!ignored && !skipByName && entry.name.endsWith(".app") && isAppBundle(absolute)) {
+        const skipByName = shouldSkipFolder(name, profile) || (outputParent && ROOT_OUTPUT_DIRS.has(name));
+        if (!ignored && !skipByName && name.endsWith(".app") && isAppBundle(absolute)) {
           excludedFolders.add(rel);
           continue;
         }
@@ -262,7 +267,7 @@ function collectProject(root, limits, rootEntries, started = Date.now(), profile
           notices.push(pathNotice(rel, { code: "project-artifact-excluded", message: `Excluded ${rel}: ${excluded.reason}.`, actionable: false, classification: excluded.classification }));
           continue;
         }
-        const artifactClassification = profile === "workspace" && WORKSPACE_ARTIFACT_DIRS.get(entry.name);
+        const artifactClassification = profile === "workspace" && WORKSPACE_ARTIFACT_DIRS.get(name);
         if (artifactClassification) {
           notices.push(pathNotice(rel, {
             code: "workspace-artifact-excluded",
@@ -275,41 +280,19 @@ function collectProject(root, limits, rootEntries, started = Date.now(), profile
         if (!skipByName && !ignored) walk(absolute);
         continue;
       }
-      if (!stat.isFile()) continue;
-      const language = OTHER_LANGUAGES.get(path.extname(entry.name).toLowerCase());
-      if (language) otherLanguages.add(language);
-      const protectedFile = isProtectedFile(entry.name, rel);
-      if (profile === "workspace" && !protectedFile && WORKSPACE_ARTIFACT_FILE.test(entry.name)) {
-        notices.push(pathNotice(rel, {
-          code: "workspace-artifact-excluded",
-          message: `Excluded Workspace artifact file ${rel}; it was not scanned as shipped project source.`,
-          actionable: false,
-          classification: "workspace-editor-backup",
-        }));
-        continue;
-      }
-      admitted++;
-      if (protectedFile) {
-        // A name independently protected as .env.* stays unopened.
-        const keyDocument = /\.key$/i.test(entry.name) && !/^\.env\./i.test(entry.name) &&
-          hasZipSignature(absolute, stat, timeExpired);
-        if (keyDocument) notices.push({
-          code: "zip-key-document", actionable: false,
-          message: `Skipped ${rel}: ZIP-format .key document.`,
-        });
-        files.push({ rel, absolute, size: stat.size, secret: !keyDocument, keyDocument, binary: true, skipped: true,
-          text: "", digest: `${keyDocument ? "binary" : "secret"}:${stat.size}` });
-        continue;
-      }
-      pending.push({ rel, absolute, size: stat.size, dev: stat.dev, ino: stat.ino, ext: path.extname(entry.name).toLowerCase() });
+      // A directory changed after listing. Do not traverse a replacement.
+      incompleteDirectories.add(displayPath(root, dir));
     }
   }
 
   function priority(file) {
     if (file.rel === "package.json") return 0;
-    if (unread.has(file.rel)) return 1;
-    if (!isTestPath(file.rel) && /(?:^|\/)(?:package\.json|manifest\.json|[^/]+\.webmanifest|[^/]+\.lock|[^/]*lock\.(?:json|yaml))$/i.test(file.rel)) return 2;
-    return 3;
+    if (unread.has(file.rel)) {
+      if (!file.rel.includes("/")) return 1;
+      return file.rel.startsWith("src/") ? 2 : 3;
+    }
+    if (!isTestPath(file.rel) && /(?:^|\/)(?:package\.json|manifest\.json|[^/]+\.webmanifest|[^/]+\.lock|[^/]*lock\.(?:json|yaml))$/i.test(file.rel)) return 4;
+    return 5;
   }
 
   function binaryNotice(rel) {
@@ -334,76 +317,132 @@ function collectProject(root, limits, rootEntries, started = Date.now(), profile
   }
 
   walk(root);
+  listing = false;
+  if (listingCutShort) notices.push({
+    code: "file-not-checked", actionable: false,
+    message: "Directory listing stopped early. Only files found so far could be checked.",
+  });
   pending.sort((a, b) => priority(a) - priority(b) || compareNames(a.rel, b.rel));
-  const byteLimitMessage = `Stopped at the ${limits.maxTotalBytes}-byte text bound.`;
-  for (const file of pending) {
+  if (pending.length > limits.maxFiles) budget.stop("files");
+  let textFull = false;
+  for (let index = 0; index < pending.length && !timeExpired(); index++) {
+    const { rel, absolute, ext, protectedFile, link } = pending[index];
+    const admitted = index < limits.maxFiles;
+    if (!admitted && !link) continue;
+    if (link) {
+      reportLink(rel, absolute, admitted && !textFull);
+      continue;
+    }
+    let stat;
+    try { stat = fs.lstatSync(absolute); } catch (error) {
+      if (unread.delete(rel) && (error?.code === "EACCES" || error?.code === "EPERM")) failedSources.add(rel);
+      incompleteDirectories.add(path.posix.dirname(rel));
+      continue;
+    }
+    if (stat.isSymbolicLink()) {
+      unread.delete(rel);
+      reportLink(rel, absolute, !textFull);
+      continue;
+    }
+    if (!stat.isFile()) {
+      unread.delete(rel);
+      incompleteDirectories.add(path.posix.dirname(rel));
+      continue;
+    }
     if (timeExpired()) break;
-    const { rel, absolute, ext } = file;
+    const language = OTHER_LANGUAGES.get(ext);
+    if (!textFull && language) otherLanguages.add(language);
+    if (protectedFile) {
+      // A name independently protected as .env.* stays unopened.
+      const keyDocument = !textFull && /\.key$/i.test(rel) && !/(?:^|\/)\.env\./i.test(rel) &&
+        hasZipSignature(absolute, stat, timeExpired);
+      if (keyDocument) notices.push({
+        code: "zip-key-document", actionable: false,
+        message: `Skipped ${rel}: ZIP-format .key document.`,
+      });
+      files.push({ rel, absolute, size: stat.size, secret: !keyDocument, keyDocument, binary: true, skipped: true,
+        text: "", digest: `${keyDocument ? "binary" : "secret"}:${stat.size}` });
+      continue;
+    }
     if (BINARY_EXT.has(ext)) {
       binaryNotice(rel);
-      files.push({ rel, absolute, size: file.size, binary: true, skipped: false, text: "", digest: `binary:${file.size}` });
+      files.push({ rel, absolute, size: stat.size, binary: true, skipped: false, text: "", digest: `binary:${stat.size}` });
       continue;
     }
-    if (file.size > limits.maxFileBytes && ext) {
-      recordOversized(file, file.size);
-      continue;
-    }
+    if (textFull) continue;
+
     let fd;
+    let charged = 0;
     try {
       if (fs.realpathSync(absolute) !== absolute) throw new Error("File changed");
       if (timeExpired()) break;
       fd = fs.openSync(absolute, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
       if (timeExpired()) break;
-      const stat = fs.fstatSync(fd);
-      if (!stat.isFile() || stat.dev !== file.dev || stat.ino !== file.ino) throw new Error("File changed");
+      const opened = fs.fstatSync(fd);
+      if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) throw new Error("File changed");
       if (timeExpired()) break;
-      const size = stat.size;
+
+      const size = opened.size;
       const oversized = size > limits.maxFileBytes;
-      if (oversized && ext) {
-        recordOversized(file, size);
-        continue;
-      }
-      const remainingBytes = limits.maxTotalBytes - totalBytes;
-      if (!oversized && size > remainingBytes) {
-        stop(byteLimitMessage);
-        break;
-      }
-      const prefixSize = Math.min(size, 8000);
-      const wanted = oversized ? Math.min(prefixSize, remainingBytes) : size;
-      const buffer = Buffer.alloc(wanted);
+      const remaining = limits.maxTotalBytes - totalBytes;
+      const prefixSize = Math.min(size, ext ? 8192 : 8000);
+      const prefix = Buffer.alloc(prefixSize);
       let offset = 0;
-      while (offset < wanted && !timeExpired()) {
-        const count = fs.readSync(fd, buffer, offset, wanted - offset, offset);
-        totalBytes += count;
+      while (offset < prefix.length && !timeExpired()) {
+        const count = fs.readSync(fd, prefix, offset, prefix.length - offset, offset);
         if (count === 0) throw new Error("File changed");
         offset += count;
+        if (prefix.subarray(offset - count, offset).includes(0)) break;
       }
-      if (timeExpired()) {
-        if (!oversized && offset === size) unread.delete(rel);
-        break;
-      }
-      if (fs.fstatSync(fd).size !== size) throw new Error("File changed");
+      const sample = prefix.subarray(0, offset);
       const sourceOrManifest = SOURCE_EXT.has(ext) || ext === ".json" || ext === ".webmanifest";
-      const binary = buffer.subarray(0, ext ? 8192 : 8000).includes(0) || (sourceOrManifest && hasUtf16Mark(buffer));
-      if (oversized) {
-        const incompletePrefix = !binary && wanted < prefixSize;
-        recordOversized(file, size, binary, incompletePrefix);
-        if (incompletePrefix) { stop(byteLimitMessage); break; }
+      const binary = sample.includes(0) || (sourceOrManifest && hasUtf16Mark(sample));
+      if (binary) {
+        unread.delete(rel);
+        binaryNotice(rel);
+        const entry = { rel, absolute, size, binary: true, skipped: oversized, text: "", digest: `binary:${size}` };
+        if (path.basename(rel) === "package.json" && !oversized) entry.packageProblem = packageReadProblem(sample);
+        files.push(entry);
         continue;
       }
-      if (binary) binaryNotice(rel);
-      unread.delete(rel);
-      const entry = { rel, absolute, size, binary, skipped: false, text: binary ? "" : buffer.toString("utf8"), digest: hash(buffer) };
-      if (path.basename(rel) === "package.json") {
-        const problem = packageReadProblem(buffer);
-        if (problem) entry.packageProblem = problem;
+
+      if (oversized) {
+        const incompletePrefix = !ext && remaining < prefixSize;
+        if (!ext) charged = Math.min(offset, remaining);
+        if (offset < prefix.length) break;
+        recordOversized({ rel, absolute }, size, false, incompletePrefix);
+        if (incompletePrefix) { budget.stop("bytes"); textFull = true; }
+        continue;
       }
+      if (size > remaining) {
+        budget.stop("bytes");
+        textFull = true;
+        continue;
+      }
+
+      charged = offset;
+      const buffer = size === prefix.length ? prefix : Buffer.alloc(size);
+      if (buffer !== prefix) prefix.copy(buffer, 0, 0, offset);
+      while (offset < size && !timeExpired()) {
+        const count = fs.readSync(fd, buffer, offset, size - offset, offset);
+        if (count === 0) throw new Error("File changed");
+        offset += count;
+        charged = offset;
+      }
+      if (offset !== size) break;
+      // If the last byte met the deadline record exactly that read. No re-stat
+      // may start after expiry; otherwise verify that the file is still stable.
+      if (!timeExpired() && fs.fstatSync(fd).size !== size) throw new Error("File changed");
+      unread.delete(rel);
+      const entry = { rel, absolute, size, binary: false, skipped: false, text: buffer.toString("utf8"), digest: hash(buffer) };
+      if (path.basename(rel) === "package.json") entry.packageProblem = packageReadProblem(buffer);
       files.push(entry);
     } catch (error) {
-      unread.delete(rel);
+      if (unread.delete(rel)) failedSources.add(rel);
       if (rel === "package.json") packageReadError = ["EACCES", "EPERM"].includes(error?.code) ? "access was denied" : "the file read failed";
       notices.push(pathNotice(rel, { code: "unreadable-file", message: `Could not read ${rel}.` }));
     } finally {
+      totalBytes += charged;
       if (fd !== undefined) fs.closeSync(fd);
     }
   }
@@ -431,7 +470,11 @@ function collectProject(root, limits, rootEntries, started = Date.now(), profile
       message: `Broad Git ignore lines not applied to folders: ${lines.join(", ")}.` });
   }
   files.sort((a, b) => compareNames(a.rel, b.rel));
-  return { files, notices, ignoreRules, unreadSources: [...unread].sort(), linkCount, otherLanguages, limited, totalBytes, workerPaths, incompleteDirectories, packageReadError, durationMs: Date.now() - started };
+  const limitNotice = budget.notice();
+  if (limitNotice) notices.push(limitNotice);
+  return { files, notices, ignoreRules, unreadSources: [...unread].sort(), linkCount, otherLanguages,
+    limited: Boolean(limitNotice), failedSources, totalBytes, workerPaths, incompleteDirectories,
+    packageReadError, durationMs: budget.duration() };
 }
 
 module.exports = { collectProject, displayPath, compareNames, inside, hash, isIntentionalReferenceData,

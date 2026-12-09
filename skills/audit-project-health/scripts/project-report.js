@@ -72,6 +72,9 @@ function humanReport(report) {
   const lines = [
     `Project Checker — ${report.projectName}`,
     `${report.status} · ${report.stack.join(" / ")} · ${report.fileCount} files · ${report.durationMs}ms`,
+    ...(report.scan?.stoppedBy.length ? [
+      `Incomplete: stopped at ${report.scan.stoppedBy.join(" and ")}. The rest was not checked.`,
+    ] : []),
     `Confirmed ${report.summary.confirmed} · Likely ${report.summary.likely} · Recommendations ${report.summary.recommendation}`,
     "",
   ];

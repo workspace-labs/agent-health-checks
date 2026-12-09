@@ -182,6 +182,7 @@ test("a deadline spent listing the root prevents later metadata reads", t => {
   const files = [];
   let clock = 0;
   t.mock.method(Date, "now", () => clock);
+  t.mock.method(process, "cpuUsage", () => ({ user: clock * 1000, system: 0 }));
   t.mock.method(fs, "readdirSync", (...args) => {
     const entries = list(...args);
     clock = 20;

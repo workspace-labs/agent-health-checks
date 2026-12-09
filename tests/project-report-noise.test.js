@@ -103,7 +103,7 @@ test("remaining bytes can prove an oversized extensionless file is binary withou
     if (isBinary) contents[1] = 0;
     const root = project(t, { data: contents });
     const report = auditProject({ path: root, limits: { maxFileBytes: 6, maxTotalBytes: 12 } });
-    assert.equal(report.totalBytes, 12);
+    assert.equal(report.totalBytes, isBinary ? 0 : 12);
     const notices = report.notices.filter(n => n.message.includes("data"));
     assert.equal(notices.length, 1);
     if (isBinary) assert.equal(notices[0].code, "binary-source-skipped");

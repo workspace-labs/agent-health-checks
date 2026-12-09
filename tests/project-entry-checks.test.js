@@ -7,7 +7,6 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { performance } = require("node:perf_hooks");
 const { auditProject } = require("../skills/audit-project-health/scripts/audit-project");
 
 function project(t, files) {
@@ -78,11 +77,12 @@ test("2,500 pictures cannot displace root metadata or hide a built dist entry", 
     "src/helper.js": "require('./absent'); require('./present');", "src/present.js": "", "assets/0.png": "x",
   });
   for (let i = 1; i < 2500; i++) fs.writeFileSync(path.join(root, "assets", i + ".png"), "x");
-  const start = performance.now();
+  const start = process.cpuUsage();
   const report = auditProject({ projectPath: root });
-  const elapsed = performance.now() - start;
-  t.diagnostic("2,500-picture audit: " + elapsed.toFixed(1) + " ms");
-  assert.ok(elapsed < 2000);
+  const usage = process.cpuUsage(start);
+  const cpuMs = (usage.user + usage.system) / 1000;
+  t.diagnostic("2,500-picture audit: " + cpuMs.toFixed(1) + " CPU ms");
+  assert.ok(cpuMs < 2000);
   assert.deepEqual(report.stack, ["JavaScript"]);
   assert.deepEqual(report.findings.map(f => f.code), ["broken-relative-import", "scan-limit"]);
   assert.equal(report.findings[0].message, "Relative import does not resolve: ./absent");
@@ -103,17 +103,15 @@ test("README, lockfile, a declared source entry and a worker beyond a one-file l
   assert.deepEqual(notice(report, "file-not-checked"), []);
 });
 
-test("a bounded scan reports unchecked absences, and a complete scan reports the same files missing", t => {
+test("a bounded scan reports verified absences and leaves an incomplete worker search unchecked", t => {
   const root = project(t, {
     "package.json": manifest({ main: "src/gone.js", dependencies: { workbox: "1" } }),
     "z.txt": "",
   });
-  const subjects = ["Root README.md", "Dependency lockfile", "package.json main entry src/gone.js", "Source service worker"];
   const limited = auditProject({ projectPath: root, limits: { maxFiles: 1 } });
-  assert.deepEqual(notice(limited, "file-not-checked").sort(), subjects.map(subject =>
-    subject + " was not checked because the scan was incomplete or the path could not be verified.").sort());
+  assert.deepEqual(notice(limited, "file-not-checked").sort(), ["Source service worker was not checked because the scan was incomplete or the path could not be verified."]);
   const rules = ["missing-readme", "missing-lockfile", "missing-package-entry", "pwa-missing-worker"].sort();
-  assert.deepEqual(limited.findings.filter(f => rules.includes(f.code) || f.code === "file-not-checked"), []);
+  assert.deepEqual(limited.findings.map(f => f.code).filter(code => rules.includes(code)).sort(), rules.filter(code => code !== "pwa-missing-worker"));
   const complete = auditProject({ projectPath: root });
   assert.deepEqual(complete.findings.map(f => f.code).filter(code => rules.includes(code)).sort(), rules);
   assert.deepEqual(notice(complete, "file-not-checked"), []);

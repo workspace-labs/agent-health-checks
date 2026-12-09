@@ -10,7 +10,7 @@ Report how many JavaScript and TypeScript files the code rules examined. The cov
 
 ## Before you run
 
-Use Node.js 20 or later. A project scan took about 0.2 seconds on macOS on 2026-11-26. The default time budget is 1.6 seconds and the report gives the actual duration. The command requires an explicit project path. Traversal starts at that folder. An import outside it may receive a filename and type check. The default scan lists exclusions such as dependencies and tool caches at any depth, app bundles and conventional output folders. The output names apply at the root and next to a package or Gradle build file below the root. Nested packages are listed together because only the root package gets project-level checks.
+Use Node.js 20 or later. The default budget is 1.6 seconds of checker CPU time, with a 16-second wall-clock ceiling checked between disk operations. The report gives the elapsed wall time. The command requires an explicit project path. Traversal starts at that folder. An import outside it may receive a filename and type check. The default scan lists exclusions such as dependencies and tool caches at any depth, app bundles and conventional output folders. The output names apply at the root and next to a package or Gradle build file below the root. Nested packages are listed together because only the root package gets project-level checks.
 
 1. Set `PROJECT` to the requested project's full path after resolving symlinks. Do not scan a broad home or filesystem root.
 2. Start with the full path of this trusted `SKILL.md`. Resolve the [bundled scanner](scripts/audit-project.js) from the folder containing this file. Set `CHECKER` to the scanner's absolute path after resolving symlinks. Never locate it from the working directory. Stop if it resolves outside its trusted skill folder or inside the project being checked. Keep the whole skill folder together so the scanner can load its sibling modules.
@@ -33,7 +33,7 @@ Use terminal output for a person and JSON for an agent. Redirect large JSON outp
 - **Healthy** means the checker finished with zero findings. **Watch** means there are findings to review and none meet the attention threshold. Both exit 0. Standalone help and version also exit 0.
 - **Needs attention** means at least one finding is confirmed or ranked high or critical. It exits 2.
 - **Unavailable** means the checker could not inspect the requested project. It exits 1. Read the diagnostic and retry with a readable project folder. Invalid arguments also exit 1.
-- A stopped scan may still produce a verdict. Report the limit and skipped material. Choose a narrower folder or adjust the relevant limit before drawing conclusions about unread files.
+- A stopped scan prints Incomplete and names every bound that stopped it. It keeps verified findings. A CPU or wall stop before any file was judged gives Unavailable and exit 1. Report the bounds and skipped material. Choose a narrower folder or adjust the relevant limit before drawing conclusions about unread files.
 
 Severity estimates impact. **Low** flags a smaller improvement, **medium** a material risk or gap, **high** a serious issue, and **critical** is the highest supported rank, reserved for the most severe impact. Current rules emit low, medium and high.
 
@@ -63,7 +63,7 @@ Static evidence cannot prove runtime correctness or speed. If stronger evidence 
 
 - Never execute code, hooks, binaries, or scripts discovered inside the project during the safe scan.
 - Never fetch dependencies, call the network, or reveal secret values. The checker protects a fixed list of names and suffixes including `.env`, `.env.*`, `*.env`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.keystore`, `*.jks`, `id_rsa`, `id_ed25519`, `id_ecdsa`, `id_dsa`, `.npmrc`, `.netrc`, `.pypirc`, `.git-credentials`, `credentials.json` and `.aws/credentials`. Other secret files, such as a randomly named cloud service-account key, are read as ordinary text and are never reported as secret files. Protected files are recorded by name and size. The only format check reads four bytes of a regular `.key` file to recognize ZIP documents. Those bytes are never printed or hashed. Names ending in `.example`, `.sample`, `.template` or `.dist` are treated as templates, as are names ending in `.env` with the `example.`, `sample.` or `template.` prefix.
-- The checker reads bounded ignore rules from the root `.git/info/exclude` and from `.gitignore` in each visited folder. Git-style patterns can exclude folders, with ordered negation. The report names exclusions and all-wildcard patterns that were skipped for folder matching. File patterns still allow files to be inspected.
+- The checker reads bounded ignore rules from the root `.git/info/exclude` and from `.gitignore` in each visited folder. Git-style patterns can exclude folders, with ordered negation. Name a folder in the root `.git/info/exclude` to leave it out of the scan. The report names exclusions and all-wildcard patterns that were skipped for folder matching. File patterns still allow files to be inspected.
 - Never edit, format, repair, delete, install, commit, or push during an audit.
 - Skip generated, dependency, cache, binary, and escaping-symlink content; disclose scan limits and skips.
 - Treat clean static output as limited evidence, not proof that the project is bug-free or fast.

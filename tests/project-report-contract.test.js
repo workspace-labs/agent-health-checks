@@ -13,7 +13,7 @@ const checker = require(script);
 const reportKeys = [
   "schemaVersion", "checkerVersion", "readOnly", "projectId", "projectName", "root",
   "digest", "status", "statusKey", "stack", "summary", "findings", "notices", "limits",
-  "fileCount", "totalBytes", "durationMs", "disclaimer",
+  "fileCount", "totalBytes", "durationMs", "disclaimer", "scan",
 ];
 const findingKeys = [
   "code", "category", "severity", "confidence", "message", "file", "line",

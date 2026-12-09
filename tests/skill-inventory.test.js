@@ -192,15 +192,16 @@ test("terminal output leads with explicit root states and missing default roots 
   assert.doesNotMatch(defaults.stdout, /missing/i);
 });
 
-test("2,000 empty folders and a three-level skill finish within two seconds", t => {
+test("2,000 empty folders and a three-level skill finish within two seconds of CPU time", t => {
   const root = fixture(t);
   for (let i = 0; i < 2000; i++) fs.mkdirSync(path.join(root, "empty-" + i));
   install(path.join(root, "repo", "skills", "deep"));
-  const start = performance.now();
+  const start = process.cpuUsage();
   const report = auditSkillRoots({ roots: [root] });
-  const elapsed = performance.now() - start;
-  t.diagnostic(`inventory scan ${elapsed.toFixed(1)} ms`);
-  assert.ok(elapsed < 2000, elapsed);
+  const usage = process.cpuUsage(start);
+  const cpuMs = (usage.user + usage.system) / 1000;
+  t.diagnostic(`inventory scan ${cpuMs.toFixed(1)} CPU ms`);
+  assert.ok(cpuMs < 2000, cpuMs);
   assert.deepEqual(report.skills.map(s => s.name), ["deep"]);
 });
 

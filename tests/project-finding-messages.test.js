@@ -108,7 +108,7 @@ for (const [point, readsWithinLimit] of [["directory", 1], ["entry", 2]]) {
   test("the time limit keeps its finding message at the " + point + " check", t => {
     const root = project(t, { "README.md": "" });
     let reads = 0;
-    t.mock.method(Date, "now", () => ++reads <= readsWithinLimit ? 0 : 20);
+    t.mock.method(process, "cpuUsage", () => ({ user: ++reads <= readsWithinLimit ? 0 : 20000, system: 0 }));
     assert.equal(messages(root, { maxDurationMs: 10 })["scan-limit"], "Stopped after the 10ms time bound.");
   });
 }
