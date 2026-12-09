@@ -60,7 +60,7 @@ function inlineLinks(lines, row, inCode, start = 0) {
   return { openings, targets };
 }
 
-function destinationAt(line, start) {
+function destinationAt(line, start, allowEmpty = false) {
   const angle = line[start] === "<";
   const first = angle ? start + 1 : start;
   let depth = 0, end = first;
@@ -74,7 +74,8 @@ function destinationAt(line, start) {
     else if (char === "(" && ++depth > maxNesting) return;
     else if (char === ")") depth--;
   }
-  if (end === first || depth || (angle && line[end] !== ">")) return;
+  if (depth || (angle && line[end] !== ">")) return;
+  if (end === first && !(allowEmpty && (angle || line[end] === ")"))) return;
   const spelling = line.slice(first, end);
   const value = decodeDestination(spelling);
   // An escaped brace, for example, names a literal file. Keep treating
@@ -93,7 +94,7 @@ function inlineDestination(lines, i, after) {
     offset = lines[destinationLine].search(/\S/);
     if (offset < 0) return;
   }
-  const dest = destinationAt(lines[destinationLine], offset);
+  const dest = destinationAt(lines[destinationLine], offset, true);
   if (!dest) return;
   let lastLine = destinationLine;
   let endOffset = dest.end;

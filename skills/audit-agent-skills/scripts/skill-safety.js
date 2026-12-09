@@ -93,8 +93,44 @@ function previousTokenEnd(code, at) {
   return at;
 }
 
+// A newline before a brace can start an independent statement after a call.
+// Index function names and class/object member positions only in that case.
+function fetchDeclarationNames(code) {
+  const names = new Set(), scopes = [{ members: false, conditionals: 0 }];
+  let previous = "", before = "", previousEnd = 0, valueColon = false;
+  for (const token of code.matchAll(/[$\p{ID_Continue}\u200c\u200d]+|=>|\?\.|\?\?|[^\s]/gu)) {
+    const word = token[0];
+    const scope = scopes.at(-1);
+    if (word === "class" && previous !== "." && previous !== "?.") scope.classHeader = true;
+    else if (word === "?") scope.conditionals++;
+    else if (word === ":") {
+      valueColon = scope.members || scope.conditionals > 0;
+      if (scope.conditionals) scope.conditionals--;
+    } else if (word === "(" || word === "[") {
+      if (previous === "class") scope.classHeader = false;
+      scopes.push({ members: false, conditionals: 0 });
+    } else if (word === "{") {
+      const returned = /^(?:return|yield)$/.test(previous) && !/[\r\n\u2028\u2029]/.test(code.slice(previousEnd, token.index));
+      const object = /^(?:=|\(|\[|,|\?|\?\?|&|\||!|default)$/.test(previous) || (previous === ":" && valueColon) || returned;
+      scopes.push({ members: scope.classHeader || object, conditionals: 0 });
+      scope.classHeader = false;
+    } else if (word === "}" || word === ")" || word === "]") {
+      if (scopes.length > 1) scopes.pop();
+    } else if (word === ";") scope.classHeader = false;
+    else if (word === "fetch") {
+      const method = scope.members && /^(?:\{|,|;|\}|\*|async|static|get|set)$/.test(previous);
+      if (method || previous === "function" || (previous === "*" && before === "function")) names.add(token.index);
+    }
+    before = previous;
+    previous = word;
+    previousEnd = token.index + word.length;
+  }
+  return names;
+}
+
 function nodeNetworkCall(code) {
-  const calls = /(?<![$#\p{ID_Continue}\u200c\u200d])(?:(?:globalThis|window|self)\s*\.\s*)?fetch\s*\(|\bhttps?\s*\.\s*(?:get|request)\s*\(/gu;
+  const calls = /(?<![$#\p{ID_Continue}\u200c\u200d])(?:(?:globalThis|window|self)\s*\??\.\s*)?fetch\s*\(|\bhttps?\s*\.\s*(?:get|request)\s*\(/gu;
+  let declarations;
   for (const call of code.matchAll(calls)) {
     if (!/^https?\b/.test(call[0]) && code[previousTokenEnd(code, call.index) - 1] === ".") continue;
     if (/^fetch\b/.test(call[0])) {
@@ -108,7 +144,11 @@ function nodeNetworkCall(code) {
       }
       const body = /\s*\{/y;
       body.lastIndex = end;
-      if (!depth && body.test(code)) continue;
+      if (!depth && body.test(code)) {
+        if (!/[\r\n\u2028\u2029]/.test(code.slice(end, body.lastIndex))) continue;
+        declarations ??= fetchDeclarationNames(code);
+        if (declarations.has(call.index)) continue;
+      }
     }
     return call;
   }
@@ -123,11 +163,12 @@ function requestsCall(code) {
   const imports = /(?:^|[;:])[ \t]*(?:from[ \t]+requests[ \t]+import[ \t]*(\([^)]*\)|[^;\n]+)|import[ \t]+([^;\n]+))/gm;
   for (const match of code.matchAll(imports)) {
     for (const entry of (match[1] || match[2]).replace(/^\(|\)$/g, "").split(",")) {
-      const binding = /^(\w+)(?:\s+as\s+(\w+))?$/.exec(entry.trim());
+      const binding = /^(\w+(?:[ \t]*\.[ \t]*\w+)*)(?:\s+as\s+(\w+))?$/.exec(entry.trim());
       if (!binding) continue;
-      const [, original, alias = original] = binding;
-      if (match[2] && original === "requests") modules.add(alias);
-      if (match[1] && requestMethods.has(original)) functions.add(alias);
+      const [, original, alias] = binding;
+      if (match[2] && original === "requests") modules.add(alias || original);
+      if (match[2] && !alias && /^requests[ \t]*\./.test(original)) modules.add("requests");
+      if (match[1] && requestMethods.has(original)) functions.add(alias || original);
     }
   }
   if (!modules.size && !functions.size) return;
@@ -184,14 +225,44 @@ function destructiveCommandIndex(words, start) {
   return start;
 }
 
-function forcedGitClean(options) {
-  for (let i = 1; i < options.length; i++) {
-    const option = options[i];
-    if (option === "--force" || /^-[dinqxX]*f/.test(option)) return true;
-    // A pattern provided to -e can itself contain "f" or even equal "-f".
-    if (option === "--exclude" || /^-[dinqxX]*e$/.test(option)) i++;
+function forcedGitClean(args, start) {
+  let force = false;
+  for (let i = start; i < args.length; i++) {
+    const option = args[i];
+    if (option === "--") break;
+    if (option === "--dry-run") return false;
+    if (option === "--force") force = true;
+    if (option === "--exclude") i++;
+    if (!/^-[^-]/.test(option)) continue;
+    // Short flags can share a word. Everything after e is its pattern.
+    const flags = /^-([dfinqxX]*)(e)?/.exec(option);
+    if (flags[1].includes("n")) return false;
+    if (flags[1].includes("f")) force = true;
+    if (flags[2] && flags[0] === option) i++;
   }
-  return false;
+  return force;
+}
+
+const gitValueOptions = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
+const gitSwitches = new Set(["-p", "-P", "--paginate", "--no-pager", "--bare", "--no-replace-objects",
+  "--no-lazy-fetch", "--no-optional-locks", "--no-advice", "--literal-pathspecs", "--glob-pathspecs",
+  "--noglob-pathspecs", "--icase-pathspecs"]);
+
+function destructiveGit(args) {
+  let i = 0;
+  while (i < args.length && args[i].startsWith("-")) {
+    const flag = args[i];
+    if (gitValueOptions.has(flag)) i += 2;
+    else if (gitSwitches.has(flag) || /^--(?:git-dir|work-tree|namespace|config-env|exec-path)=/.test(flag)) i++;
+    else return false;
+  }
+  const command = args[i++];
+  if (command === "clean") return forcedGitClean(args, i);
+  return (command === "reset" && args.includes("--hard", i)) || (command === "push" && args.includes("--force", i));
+}
+
+function helpOnly(args) {
+  return args.length === 1 && ["--help", "--version", "-V"].includes(args[0]);
 }
 
 function ddWithInputRedirection(words, start) {
@@ -230,12 +301,12 @@ function isDestructive(words, start) {
   switch (name) {
     case "rm": return force && (/[rR]/.test(flags) || options.includes("--recursive"));
     case "find": return args.includes("-delete");
-    case "git": return (args[0] === "clean" && forcedGitClean(options)) ||
-      (args[0] === "reset" && args.includes("--hard")) || (args[0] === "push" && args.includes("--force"));
+    case "git": return destructiveGit(args);
     case "dd": return args.some(arg => /^(?:if|of)=/.test(arg));
-    case "diskutil": return /^(?:eraseDisk|eraseVolume|zeroDisk|randomDisk|secureErase|partitionDisk|reformat)$/i.test(args[0]);
+    case "diskutil": return /^(?:eraseDisk|eraseVolume|zeroDisk|randomDisk|secureErase|partitionDisk|reformat)$/i.test(args[0]) ||
+      (/^apfs$/i.test(args[0]) && /^(?:eraseVolume|deleteVolume)$/i.test(args[1]));
     case "remove-item": return params.some(word => /^-recurse$/i.test(word.raw));
-    default: return /^mkfs(?:\.[a-z0-9_-]+)?$/.test(name);
+    default: return /^mkfs(?:\.[a-z0-9_-]+)?$/.test(name) && !helpOnly(args);
   }
 }
 
@@ -262,8 +333,7 @@ function inspectShell(source, record) {
       const name = words[start].value.split(/[\\/]/).pop().toLowerCase();
       const params = words.slice(start + 1);
       const args = params.map(w => w.value);
-      const helpOnly = args.length === 1 && ["--help", "--version", "-V"].includes(args[0]);
-      const download = ["curl", "wget", "invoke-webrequest"].includes(name) && !helpOnly;
+      const download = ["curl", "wget", "invoke-webrequest"].includes(name) && !helpOnly(args);
       const installs = (name === "npm" && /^(?:install|i|ci)$/.test(args.find(a => !a.startsWith("-")))) ||
         (name === "npx" && args.some(a => !a.startsWith("-"))) ||
         (/^pip(?:3(?:\.\d+)?)?$/.test(name) && args.includes("install")) ||

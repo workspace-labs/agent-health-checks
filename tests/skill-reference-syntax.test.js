@@ -125,6 +125,9 @@ test("F1 linked images check both destinations and an inner link wins over an ou
   const inner = "[a [b](x.md) c](y.md)";
   assert.deepEqual(broken(guide(t, inner)), [["SKILL.md", 5, "x.md"]]);
   assert.equal(guide(t, inner, ["x.md"]).status, "Universal");
+  for (const emptyOrFragment of ["", " ", '<> "caption"', "#part"]) {
+    assert.equal(guide(t, "[outer [inner](" + emptyOrFragment + ")](y.md)").status, "Universal");
+  }
   assert.deepEqual(broken(guide(t, '[a `[b](x.md)`](real.md "see [c](skip.md)")')), [["SKILL.md", 5, "real.md"]]);
   assert.deepEqual(broken(guide(t, "[a [b](in.md) ![c](pic.png)](out.md) [next](end.md)")).map(r => r[2]),
     ["in.md", "pic.png", "end.md"]);

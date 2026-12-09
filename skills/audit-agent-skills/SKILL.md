@@ -70,11 +70,11 @@ The following checks cover skill loading, permissions, Markdown, persistent chan
 
 A Broken frontmatter verdict can identify an incorrectly shaped optional field. Supply text for `license` and `compatibility` and a map for `metadata`, or leave these fields empty. The checker treats YAML null as omitted. The decoded name must match the folder exactly. An empty name gives `missing-name`. The description limit is 1,024 Unicode code points.
 
-For missing references, open the reported destination line. The checker follows images inside links and checks only the inner link when one link encloses another. It reads labels up to 32 bracket pairs deep, list paragraphs and reference definitions with a destination on the following line. It skips Markdown link examples in shell fences and references inside Markdown HTML comments and YAML comments. Folders containing only desktop metadata are skipped during discovery.
+For missing references, open the reported destination line. The checker follows images inside links and checks only the inner link when one inline link encloses another. It reads labels up to 32 bracket pairs deep, list paragraphs and reference definitions with a destination on the following line. It skips Markdown link examples in shell fences and references inside Markdown HTML comments and YAML comments. Folders containing only desktop metadata are skipped during discovery.
 
 The trigger-word check reads English wording only. When it finds no familiar wording it prints `unclear-trigger` as a NOTE. A short description can still receive `thin-description` at review severity.
 
-The script checks recognize destructive shell commands through common wrappers, JavaScript fetch calls made directly or through a global receiver, and Python calls to imported requests methods. The command table in the compatibility notes lists the recognized forms.
+The script checks recognize destructive shell commands through common wrappers, including forced Git cleanup and APFS volume operations. Git clean dry runs and help-only formatter commands stay quiet. JavaScript fetch calls count on bare and global receivers, including optional access on a global. Python requests calls count when an import binds the package or the called method. The command table in the compatibility notes lists the recognized forms.
 
 Each skill gets one verdict.
 

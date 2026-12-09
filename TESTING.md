@@ -17,6 +17,10 @@ On Apple silicon macOS 27.2.1, `node --test` passed 1,405 of 1,405 tests on each
 
 The 19 new regression tests all failed against the original implementation at `d2736db`. Ruby's YAML reader checked literal and folded block indentation, comments and plain scalar continuations. The 1,025-code-point fixture also failed when the length check was deliberately relaxed by one in a disposable copy. The Markdown checks cover present and absent targets, literal punctuation and code examples alongside the corrected cases.
 
+### Skills Checker fix round 1
+
+On the same macOS release, Node 20.20.2, 22.23.1, 24.22.1 and 26.13.1 each passed all 1,421 tests with zero skips. The 16 new regression tests each failed on `7374270`. They cover the 15 review findings and the additional English trigger forms. The label-depth test checks the documentation and exercises both 32 and 33 bracket pairs.
+
 ## Project Checker Round 3b · Fix Round 2 · 0.17.0 · 2026-12-09
 
 On commit `7de0abf`, each Windows job on Node 20, 22, 24 and 26 ran 1,386 tests with 1,357 passed, two failed and 27 skipped. The source and ZIP signature readers' opened-file `ino` tests failed because adding one to a large Windows inode number can round back to the original value. The test now substitutes 1 or 2, whichever differs from the original, using the same numeric type for both numbers and BigInts. [GitHub Actions run #69](https://github.com/workspace-labs/agent-health-checks/actions/runs/48367548500)
