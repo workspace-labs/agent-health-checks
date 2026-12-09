@@ -23,6 +23,18 @@ Windows skipped 27 tests per job, up from 24 in 0.16.0. Three additional tests w
 
 On Apple silicon macOS 27.2.1, `node --test` passed all 1,386 tests with zero failures or skips on each of Node 20.20.2, 22.23.1, 24.22.1 and 26.13.1.
 
+### GitHub Actions for 0.17.0
+
+All twelve jobs passed on commit `c96a0a9`, on the first attempt. Node 26 joins the matrix in this release. Each cell shows **passed / skipped** out of 1,386 tests. [GitHub Actions run 48373024037](https://github.com/workspace-labs/agent-health-checks/actions/runs/48373024037)
+
+| System | Node 20 | Node 22 | Node 24 | Node 26 |
+|---|---:|---:|---:|---:|
+| macOS | 1,386 / 0 | 1,386 / 0 | 1,386 / 0 | 1,386 / 0 |
+| Ubuntu Linux | 1,384 / 2 | 1,384 / 2 | 1,384 / 2 | 1,384 / 2 |
+| Windows | 1,359 / 27 | 1,359 / 27 | 1,359 / 27 | 1,359 / 27 |
+
+Ubuntu skipped the same two tests as for 0.16.0. Windows skipped the three additional tests named above. All four Windows jobs passed the README PowerShell installation check.
+
 ## Project Checker Round 3b · Fix Round 1 · 0.17.0 · 2026-12-09
 
 On `f242fab`, the new N1 regressions for different broken imports and mixed bin messages failed because each heading used its first finding's message. The new N2 regression failed because the unavailable diagnostic used `.`. The N1 control for identical import messages passed.
