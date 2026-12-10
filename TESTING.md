@@ -29,6 +29,18 @@ On Apple silicon macOS 27.2.1 with Node 24.22.1, converting only `compatibility.
 
 On that Mac, `node --test` passed all 1,421 tests with zero failures and zero skips on each of Node 20.20.2, 22.23.1, 24.22.1 and 26.13.1.
 
+### GitHub Actions for 0.18.0
+
+All twelve jobs passed on commit `7e8de99`, on the first attempt. Each cell shows **passed / skipped** out of 1,421 tests. [GitHub Actions run 48445705584](https://github.com/workspace-labs/agent-health-checks/actions/runs/48445705584)
+
+| System | Node 20 | Node 22 | Node 24 | Node 26 |
+|---|---:|---:|---:|---:|
+| macOS | 1,421 / 0 | 1,421 / 0 | 1,421 / 0 | 1,421 / 0 |
+| Ubuntu Linux | 1,419 / 2 | 1,419 / 2 | 1,419 / 2 | 1,419 / 2 |
+| Windows | 1,394 / 27 | 1,394 / 27 | 1,394 / 27 | 1,394 / 27 |
+
+Ubuntu and Windows skipped the same number of tests as for 0.17.0. All four Windows jobs passed the README PowerShell installation check.
+
 ## Project Checker Round 3b · Fix Round 2 · 0.17.0 · 2026-12-09
 
 On commit `7de0abf`, each Windows job on Node 20, 22, 24 and 26 ran 1,386 tests with 1,357 passed, two failed and 27 skipped. The source and ZIP signature readers' opened-file `ino` tests failed because adding one to a large Windows inode number can round back to the original value. The test now substitutes 1 or 2, whichever differs from the original, using the same numeric type for both numbers and BigInts. [GitHub Actions run #69](https://github.com/workspace-labs/agent-health-checks/actions/runs/48367548500)
