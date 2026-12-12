@@ -1,5 +1,7 @@
 # Health checks for AI agents
 
+![agent-health-checks: know what is fragile before an agent changes it. A stethoscope rests on a project folder, beside three signs with the results a project can get: Healthy, Watch and Needs attention.](media/agent-health-checks-hero.jpg)
+
 **An agent is only as good as the instructions it loads and the code it opens. Almost nobody checks either.**
 
 ![Terminal output from version 0.17.0 on 9 December 2026. Skills Checker examined the sample field-notes and trail-map skills. Project Checker rated the sample tide-times project Watch for a missing README.](media/health-checks.png)

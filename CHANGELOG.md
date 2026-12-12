@@ -1,5 +1,9 @@
 # Changelog
 
+## Repository only - 2026-12-12
+
+- Added a picture at the top of the README. The terminal picture stays below it. Both checkers are unchanged and stay at 0.18.0.
+
 ## [0.18.0] - 2026-12-10
 
 - Skills Checker handles comments at the end of block and plain YAML scalars, including a comment after an empty block. It checks leading blank indentation against the first content line. Name checks preserve trailing Unicode spaces in plain values and report an empty name once. Optional fields with an incompatible shape receive `invalid-field-type`. YAML null counts as omitted. The description limit counts Unicode code points.
