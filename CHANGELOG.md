@@ -1,5 +1,9 @@
 # Changelog
 
+## Repository only - 2026-12-14
+
+- Skills Checker inventory tests use the platform separator after `~` in expected home-relative paths. Both checkers are unchanged and stay at 0.18.0.
+
 ## Repository only - 2026-12-12
 
 - Added a picture at the top of the README. The terminal picture stays below it. Both checkers are unchanged and stay at 0.18.0.

@@ -19,7 +19,7 @@ function fixture(t) {
 
 function displayed(file) {
   const home = os.homedir();
-  return file.startsWith(home + path.sep) ? "~/" + file.slice(home.length + 1) : file;
+  return file.startsWith(home + path.sep) ? "~" + path.sep + file.slice(home.length + 1) : file;
 }
 
 function install(folder, name = path.basename(folder), body = "Read the attached record.") {

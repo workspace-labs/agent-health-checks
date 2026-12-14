@@ -11,6 +11,25 @@ node --test
 
 Run from the repository root. The suite uses Node’s built-in test runner and creates its fixtures in the system temporary directory. See the dated runs below for the exact versions tested.
 
+## Repository only · Windows inventory paths · 2026-12-14
+
+On Windows with Node 24.19.0 and Git `core.autocrlf=true`, the inventory test helper inserted `/` after `~` while the checker retained the native separator. The fix changes only that helper's separator. Both checkers stay at 0.18.0.
+
+All runs below used `node --test` on this checkout, starting at `41c5d8c`. The comparable before and after runs set `HOME` and `USERPROFILE` to a temporary home inside the repository, with `TEMP` and `TMP` pointing to a child directory. An additional final run outside the sandbox retained the inherited home, with `TEMP` and `TMP` still inside the repository. Default-root tests supply their own temporary homes. Fixtures were cleaned up after the runs.
+
+| Run | Tests | Passed | Failed | Skipped |
+|---|---:|---:|---:|---:|
+| Initial sandbox run, inherited home | 1,421 | 1,375 | 19 | 27 |
+| Before helper fix, temporary home | 1,421 | 1,385 | 9 | 27 |
+| After helper fix, same temporary home | 1,421 | 1,394 | 0 | 27 |
+| After helper fix, inherited home outside sandbox | 1,421 | 1,394 | 0 | 27 |
+
+The initial sandbox run could not resolve the real home with `fs.realpathSync.native` (`EPERM`). Its ten additional Project Checker failures disappeared with the temporary home before the helper changed. The remaining nine failures were all in `tests/skill-inventory.test.js`.
+
+`node --test tests/skill-inventory.test.js` passed all 18 tests with zero failures and zero skips after the fix. Every existing assertion remains unchanged. A temporary builder-only probe exercised five path cases each with `path.posix` and `path.win32`; all ten passed. No macOS or Linux runtime was run for this fix.
+
+The 27 skipped test names match the before run: 23 symbolic-link tests skipped on Windows, two tests requiring `O_NOFOLLOW`, the macOS backing-volume test, and the macOS/Linux README installation test. None of the inventory tests was skipped.
+
 ## Skills Checker · 0.18.0 · 2026-12-10
 
 On Apple silicon macOS 27.2.1, `node --test` passed 1,405 of 1,405 tests on each of Node 20.20.2, 22.23.1, 24.22.1 and 26.13.1. Each run had zero failures and zero skips.
